@@ -117,10 +117,13 @@ export function homeHeight(g) {
   return (lo + hi) / 2;
 }
 
-// ---- STS3215 case (mm). Shaft axis runs along the 35 mm height; the shaft sits on the width
-// centreline, 11.4 mm from one end of the 45.2 mm length (estimate from the drawing). Servos
-// stand upright: length vertical, shaft near the top. ----
-export const STS3215_CASE = { length: 45.22, width: 24.72, height: 35.0, shaftFromEnd: 11.4, hornGap: 4.5 };
+// ---- STS3215 case (mm), placed as in the Onshape assembly: the shaft axis runs along the
+// 35 mm height and points away from the robot's centre; the case stands upright (45.2 mm length
+// vertical) with the shaft 12.2 mm above its bottom, and its horn face 5.9 mm inboard of the
+// arm plane. Only drawn until the CAD model has loaded. ----
+export const STS3215_CASE = { length: 45.22, width: 24.72, height: 35.0, shaftFromBottom: 12.2, hornGap: 5.9 };
+// the feet's soles are this far below the servo-shaft plane (CAD), so the base sits on the floor
+export const FEET_BELOW_SHAFT = 23.9;
 
 function hull2d(pts) {
   const P = pts.map((q) => [q[0], q[1]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -143,20 +146,24 @@ const COLORS = {
   eye: [0.05, 0.05, 0.06, 1], floor: [0.2, 0.3, 0.35, 1],
 };
 
+// principal inertia of a solid box of mass m and size a x b x c (m)
+const boxInertia = (m, a, b, c) => [m*(b*b + c*c)/12, m*(a*a + c*c)/12, m*(a*a + b*b)/12];
 const f = (x) => (Math.abs(x) < 1e-12 ? 0 : +x.toFixed(6));
 const vs = (v) => v.map(f).join(" ");
 const M = 0.001; // mm -> m
 
 // Builds the MuJoCo XML and a parts list the renderer draws from (same shapes, so the page
 // needs no mesh access into the engine).
-//   opts.headMass (kg): top plate plus head, placeholder until the real model is weighed.
+//   opts.headMass (kg): the head (top plate) printed. The CAD head is 299 cm³ solid (371 g of
+//   solid PLA); at ~40% effective density (walls + infill) that's ~150 g. Its centre of mass is
+//   16.3 mm above the plate's frame and 2.1 mm toward the front (CAD).
 export function buildModel(g, opts = {}) {
   const { p, servoPts, topPts, servoRots } = g;
-  const headMass = opts.headMass ?? 0.18;
+  const headMass = opts.headMass ?? 0.15;
   const zHome = homeHeight(g);
   const home = solveIK(g, { x: 0, y: 0, z: zHome, roll: 0, pitch: 0, yaw: 0 });
   const C = STS3215_CASE;
-  const baseZ = (C.length - C.shaftFromEnd) + 12; // world height of the shaft plane (mm)
+  const baseZ = FEET_BELOW_SHAFT; // world height of the shaft plane (mm)
   const parts = []; // {body, name, type, size, pos, quat, rgba, prism?}
   const meshes = [];
   const geom = (body, name, type, size, pos, rgba, extra = {}) => parts.push({ body, name, type, size, pos, quat: extra.quat || [1,0,0,0], rgba, ...extra });
@@ -179,21 +186,19 @@ export function buildModel(g, opts = {}) {
     // their own y so the case stays right way up (same shaft line, horn on the other side)
     const armW = mt(servoRots[i]);
     const caseW = FLIPPED[i] ? mm(armW, ry(Math.PI)) : armW;
-    // horn faces the paired servo; the case goes the other way so the pair's arms sit between
-    const partner = servoPts[i ^ 1];
-    const sx = Math.sign(dot([caseW[0], caseW[3], caseW[6]], sub(partner, servoPts[i]))) || 1;
+    // the case sits inboard of the arm (toward the robot's centre); sx is the horn side
+    const sp0 = servoPts[i];
+    const sx = -(Math.sign(dot([caseW[0], caseW[3], caseW[6]], [-sp0[0], -sp0[1], 0])) || 1);
     const cx = -sx * (C.hornGap + C.height / 2);
-    const cz = C.shaftFromEnd - C.length / 2; // case centre below the shaft
+    const cz = C.length / 2 - C.shaftFromBottom; // case centre above the shaft
     servoBodies.push({ caseW, armW, sx, cx, cz });
     for (const ex of [-1, 1]) for (const ey of [-1, 1]) for (const ez of [-1, 1]) {
       const local = [cx + ex*C.height/2, ey*C.width/2, cz + ez*C.length/2];
       footprint.push(add(servoPts[i], mv(caseW, local)));
     }
   }
-  const zBottom = Math.min(...footprint.map((q) => q[2]));
   const basePoly = roundedHull(footprint, 6);
-  const baseT = 4;
-  meshes.push({ name: "base_plate", poly: basePoly, z0: zBottom - baseT, z1: zBottom });
+  meshes.push({ name: "base_plate", poly: basePoly, z0: -FEET_BELOW_SHAFT, z1: -FEET_BELOW_SHAFT + 4 });
 
   xml.push(`  <asset>`);
   // top plate: rounded hull around the six anchors
@@ -243,7 +248,7 @@ export function buildModel(g, opts = {}) {
     geom(`arm${i}`, `horn${i}`, "cylinder", [9, 1.2], [0, 0, 0], COLORS.horn, { axis: "x" });
     geom(`arm${i}`, `armbar${i}`, "box", [2.5, L1/2, 4.5], [0, L1/2, 0], COLORS.arm);
     geom(`arm${i}`, `armtip${i}`, "cylinder", [5, 2.5], [0, L1, 0], COLORS.arm, { axis: "x" });
-    xml.push(`        <geom name="armbar${i}" type="box" size="${vs([2.5*M, L1/2*M, 4.5*M])}" pos="${vs([0, L1/2*M, 0])}" rgba="${vs(COLORS.arm)}" mass="0.010"/>`);
+    xml.push(`        <geom name="armbar${i}" type="box" size="${vs([2.5*M, L1/2*M, 4.5*M])}" pos="${vs([0, L1/2*M, 0])}" rgba="${vs(COLORS.arm)}" mass="0.012"/>`);
 
     // rod: ball joint at the arm tip, pointing at its top-plate anchor in the home pose
     const tipW = home.armEnds[i];
@@ -253,7 +258,7 @@ export function buildModel(g, opts = {}) {
     const rodRel = mm(mt(armW), rodW);
     xml.push(`        <body name="rod${i}" pos="${vs([0, L1*M, 0])}" quat="${vs(quatFromMat(rodRel))}">
           <joint name="rod${i}_ball" type="ball" armature="2e-6" damping="2e-5"/>
-          <geom name="rod${i}" type="capsule" fromto="0 0 0.006 0 0 ${f((L2-6)*M)}" size="${f(2.2*M)}" rgba="${vs(COLORS.rod)}" mass="0.006"/>
+          <geom name="rod${i}" type="capsule" fromto="0 0 0.006 0 0 ${f((L2-6)*M)}" size="${f(2.2*M)}" rgba="${vs(COLORS.rod)}" mass="0.008"/>
         </body>
       </body>`);
     geom(`rod${i}`, `rodbar${i}`, "capsule", [2.2, (L2 - 12)/2], [0, 0, L2/2], COLORS.rod, { axis: "z" });
@@ -266,8 +271,9 @@ export function buildModel(g, opts = {}) {
   // ---- top plate + head (placeholder shape until the glTF arrives) ----
   xml.push(`    <body name="head" pos="0 0 ${f((baseZ + zHome)*M)}">
       <freejoint name="head_free"/>
-      <geom name="top_plate" type="mesh" mesh="top_plate" rgba="${vs(COLORS.top)}" mass="${f(headMass*0.5)}"/>
-      <geom name="head_shell" type="ellipsoid" size="${vs([0.034, 0.034, 0.022])}" pos="0 0 ${f((topZ1 + 2)*M)}" rgba="${vs(COLORS.head)}" mass="${f(headMass*0.5)}"/>`);
+      <inertial pos="0.0021 0 0.0163" mass="${f(headMass)}" diaginertia="${vs(boxInertia(headMass, 0.100, 0.105, 0.047))}"/>
+      <geom name="top_plate" type="mesh" mesh="top_plate" rgba="${vs(COLORS.top)}"/>
+      <geom name="head_shell" type="ellipsoid" size="${vs([0.034, 0.034, 0.022])}" pos="0 0 ${f((topZ1 + 2)*M)}" rgba="${vs(COLORS.head)}"/>`);
   geom("head", "top_plate", "mesh", null, [0,0,0], COLORS.top, { mesh: meshes[1] });
   geom("head", "head_shell", "ellipsoid", [34, 34, 22], [0, 0, topZ1 + 2], COLORS.head);
   // eyes look along +x: that is the front of the head here

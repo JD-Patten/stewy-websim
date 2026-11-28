@@ -1,0 +1,12 @@
+{
+  "name": "stewy-v3-build",
+  "private": true,
+  "type": "module",
+  "description": "Turns the Onshape glTF export of Stewy V3 into the page's compressed model",
+  "dependencies": {
+    "@gltf-transform/core": "^4",
+    "@gltf-transform/extensions": "^4",
+    "@gltf-transform/functions": "^4",
+    "draco3dgltf": "^1.5.7"
+  }
+}

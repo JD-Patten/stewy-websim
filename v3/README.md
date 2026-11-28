@@ -22,14 +22,25 @@ A from-scratch simulation of Stewy V3, for trying features before the robot is b
   The home pose is solved from these: the plate sits 118.0 mm above the servo shafts when every servo is at 0°. Change a value and reload; the model, IK and home pose are all rebuilt from it.
 - **Six STS3215 servos at 7.4 V** (`js/servo.js`), simulated every 1 ms physics step. The datasheet gives the stall torque (1.91 N·m), no-load speed (4.72 rad/s), currents and the 4096-step encoder. The position loop, dead zone and rotor inertia are estimates until they're measured. The page also models the goal speed, acceleration and torque limit registers.
 - **Head movement:** sliders for X, Y, Z, roll, pitch and yaw, plus moves (nod, shake, tilt, look around, surprise, breathe, dance, circle). A controller runs the IK and sends goal positions at the bus rate (100 Hz by default). Poses the rods can't reach, or that would take a servo past ±80°, are refused and the last pose is held. The pink outline shows the commanded pose, so you can see the servos lag behind it.
+- **The Onshape assembly** (`models/stewy_v3.glb`), parented part by part to the sim bodies: each arm, its boot and ball stud ride on the servo arm, each rod on its rod, the head joints, clips and head on the head, and the base, feet and servo cases on the base. The export is already in the sim's frame, at the home pose, so nothing is hand-placed. Untick **Show the CAD model** in Settings to see the simple collision-free shapes instead.
 - **Readouts:** each servo's goal and actual angle, load and estimated current, the total current and power, and the head's tracking error.
 
-## Placeholders
+## Estimates
 
-- **Head shape:** a dome with eyes on the top plate. The eyes face +x, the front of the head. It gets replaced by the Blender model (glTF) when it's in.
-- **Masses:** the top plate plus head is 180 g by default and can be changed in Settings.
-- **Servo case placement:** the cases stand upright (45.2 mm length vertical, shaft 11.4 mm from the top). Each servo's horn faces its pair partner, and its case points away. Collisions between the parts aren't simulated yet.
-- **Base:** fixed to the floor.
+- **Masses** from the CAD volumes: the head is 299 cm³ solid, taken as about 150 g printed (changeable in Settings), with its centre of mass 16 mm above the plate. Arms are 12 g, rods 8 g.
+- **Base:** fixed, standing on its feet. Collisions between parts, and between the arm boots and the floor, aren't simulated yet.
+
+## Updating the model
+
+Export the assembly from Onshape as glTF, then:
+
+```bash
+cd v3/build
+npm install
+node build_model.mjs "<path>/skeleton.gltf"
+```
+
+That keeps the visible parts, drops the servo internals and sketch curves, names each part for the sim body it rides on (matching legs by position against the IK), and writes a Draco-compressed `models/stewy_v3.glb` (67 MB → 1.4 MB). The page decodes it with three.js's loaders in `vendor/`.
 
 ## Running it
 

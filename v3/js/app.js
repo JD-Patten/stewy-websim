@@ -114,7 +114,7 @@ const camera = new THREE.PerspectiveCamera(38, 1, 5, 5000);
 camera.up.set(0, 0, 1);
 camera.position.set(330, -300, 260);
 const controls = new THREE.OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 0, 110);
+controls.target.set(0, 0, 95);
 controls.enableDamping = true;
 controls.minDistance = 120; controls.maxDistance = 1500;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x7a9aa5, 0.75));
@@ -122,6 +122,8 @@ const sun = new THREE.DirectionalLight(0xffffff, 0.85);
 sun.position.set(250, -200, 600);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.6;
 Object.assign(sun.shadow.camera, { left: -250, right: 250, top: 250, bottom: -250, near: 100, far: 1500 });
 scene.add(sun);
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000),
@@ -189,12 +191,15 @@ function rebuild() {
     if (!groups[p.body]) {
       const g = new THREE.Group();
       g.userData.id = mujoco.mj_name2id(model, BODY, p.body);
+      g.userData.body = p.body;
       groups[p.body] = g; robotGroup.add(g);
     }
-    groups[p.body].add(partMesh(p));
+    const pm = partMesh(p);
+    pm.userData.placeholder = true;
+    groups[p.body].add(pm);
   }
   bodies = Object.values(groups);
-  // ghost outline from the head's plate + shell
+  // ghost outline from the head's plate + shell (replaced by the CAD head once it's in)
   ghost.clear();
   const mat = new THREE.LineBasicMaterial({ color: 0xa12767, transparent: true, opacity: 0.85 });
   for (const p of built.parts.filter((q) => q.body === "head" && (q.type === "mesh" || q.type === "ellipsoid"))) {
@@ -206,9 +211,76 @@ function rebuild() {
   const note = `Skeleton: arm ${SKELETON.servoArmLength} mm, rod ${SKELETON.rodLength} mm, servo offsets ${SKELETON.servoOffset1}/${SKELETON.servoOffset2} mm, ` +
     `top offsets ${SKELETON.topOffset1}/${SKELETON.topOffset2} mm, draft ${SKELETON.draftAngle}°, limit ±${SKELETON.servoLimit}°. ` +
     `Home: plate ${built.zHome.toFixed(1)} mm above the servo shafts with every servo at ${SKELETON.homeServoAngle}°. ` +
-    `The head shape is a placeholder until the Blender model is in.`;
+    `Parts: the Onshape assembly (skeleton.gltf).`;
   $("#geom-note").textContent = note;
   reset();
+  attachCad();
+}
+
+// ---------- CAD model (Onshape export, see build/build_model.mjs) ----------
+// Each part is in the base frame at the home pose (metres). Parent it to its sim body with the
+// body's home pose taken out, so it moves with the body from then on.
+let cad = null;
+function cadBody(name) {
+  const [kind, idx] = name.split("-");
+  if (kind === "arm" || kind === "boot" || kind === "armjoint") return "arm" + idx;
+  if (kind === "rod") return "rod" + idx;
+  if (kind === "headjoint" || kind === "clip" || kind === "head") return "head";
+  if (kind === "static") return "base";
+  return null;
+}
+function attachCad() {
+  if (!cad || !robotGroup) return;
+  const byBody = {};
+  for (const g of bodies) byBody[g.userData.body] = g;
+  const S = new THREE.Matrix4().makeTranslation(0, 0, built.baseZ).multiply(new THREE.Matrix4().makeScale(1000, 1000, 1000));
+  const homeInv = (id) => new THREE.Matrix4().compose(
+    new THREE.Vector3(data.xpos[3 * id] * 1000, data.xpos[3 * id + 1] * 1000, data.xpos[3 * id + 2] * 1000),
+    new THREE.Quaternion(data.xquat[4 * id + 1], data.xquat[4 * id + 2], data.xquat[4 * id + 3], data.xquat[4 * id]),
+    new THREE.Vector3(1, 1, 1)).invert();
+  let ghostDone = false;
+  for (const node of cad.children) {
+    const g = byBody[cadBody(node.name)];
+    if (!g) { console.warn("CAD part with no sim body:", node.name); continue; }
+    const obj = node.clone();
+    obj.matrixAutoUpdate = false;
+    obj.matrix.copy(homeInv(g.userData.id)).multiply(S);
+    obj.userData.cad = true;
+    obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    g.add(obj);
+    if (node.name === "head") {
+      if (!ghostDone) { ghost.clear(); ghostDone = true; }
+      const mat = new THREE.LineBasicMaterial({ color: 0xa12767, transparent: true, opacity: 0.6 });
+      obj.traverse((o) => {
+        if (!o.isMesh) return;
+        const e = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 35), mat);
+        e.matrixAutoUpdate = false;
+        e.matrix.copy(obj.matrix);
+        ghost.add(e);
+      });
+    }
+  }
+  showCad();
+}
+function showCad() {
+  const on = !!cad && $("#cad").checked;
+  for (const g of bodies) for (const c of g.children) {
+    if (c.userData.placeholder) c.visible = !on;
+    if (c.userData.cad) c.visible = on;
+  }
+}
+$("#cad").addEventListener("change", showCad);
+function loadCad() {
+  const draco = new THREE.DRACOLoader();
+  draco.setDecoderPath("vendor/draco/");
+  draco.setDecoderConfig({ type: "wasm" });
+  const loader = new THREE.GLTFLoader();
+  loader.setDRACOLoader(draco);
+  return new Promise((resolve, reject) => loader.load("models/stewy_v3.glb", (gltf) => {
+    cad = gltf.scene;
+    cad.traverse((o) => { if (o.isMesh) o.material.side = THREE.DoubleSide; });
+    resolve();
+  }, undefined, reject));
 }
 
 function reset() {
@@ -353,6 +425,8 @@ async function main() {
   const wasmBinary = await fetchWasm();
   mujoco = await loadMujoco({ wasmBinary });
   rebuild();
+  say("Loading the model…");
+  try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   overlay.hidden = true;
   resize();
   requestAnimationFrame(frame);

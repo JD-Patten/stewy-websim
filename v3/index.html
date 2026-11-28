@@ -84,10 +84,11 @@
     <div class="row"><label>Speed</label><input type="range" id="speed" min="0" max="400" step="10" value="0"><output id="speed-o"></output></div>
     <div class="row"><label>Accel</label><input type="range" id="acc" min="0" max="5000" step="100" value="0"><output id="acc-o"></output></div>
     <div class="row"><label>Torque</label><input type="range" id="tlim" min="10" max="100" step="5" value="100"><output id="tlim-o"></output></div>
-    <div class="row"><label>Head</label><input type="range" id="mass" min="50" max="600" step="10" value="180"><output id="mass-o"></output></div>
+    <div class="row"><label>Head</label><input type="range" id="mass" min="50" max="600" step="10" value="150"><output id="mass-o"></output></div>
     <div class="row"><label>Time</label><input type="range" id="slow" min="0.05" max="1" step="0.05" value="1"><output id="slow-o"></output></div>
     <label class="check"><input type="checkbox" id="ghost" checked> Show the commanded head pose</label>
-    <div class="note">Bus is how often the controller sends new goal positions. Speed and Accel are the servo's goal speed and acceleration registers (0 = as fast as it can). Head is the mass of the top plate plus head: a guess until the real one is weighed.</div>
+    <label class="check"><input type="checkbox" id="cad" checked> Show the CAD model (off: simple shapes)</label>
+    <div class="note">Bus is how often the controller sends new goal positions. Speed and Accel are the servo's goal speed and acceleration registers (0 = as fast as it can). Head is the printed head's mass: about 150 g from its CAD volume, until the real one is weighed.</div>
   </details>
 
   <details>
@@ -101,6 +102,8 @@
 </aside>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="vendor/three/GLTFLoader.js"></script>
+<script src="vendor/three/DRACOLoader.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
