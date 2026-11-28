@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stewy V3 Sim</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --off-white: #f6f9f5; --dark-blue: #035772; --lime: #e0fd2c; --light-blue: #a5c8d4; --magenta: #a12767;
+    --ink: var(--dark-blue); --ink-soft: #3e7385; --panel: var(--off-white); --edge: var(--light-blue);
+    --track: color-mix(in srgb, var(--light-blue) 55%, var(--off-white));
+    --good: #2e8b57; --warn: var(--magenta);
+    --display: "Chakra Petch", system-ui, sans-serif; --body: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--off-white); color: var(--ink); font: 14px/1.4 var(--body); }
+  body { display: flex; overflow: hidden; }
+  #view { flex: 1; position: relative; min-width: 0; }
+  #view canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #panel { width: 340px; flex: none; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--edge); padding: 14px 16px 24px; }
+  h1 { font: 600 20px var(--display); margin: 0 0 2px; letter-spacing: .5px; }
+  .sub { color: var(--ink-soft); font-size: 12px; margin-bottom: 12px; }
+  h2 { font: 600 13px var(--display); text-transform: uppercase; letter-spacing: 1px; margin: 18px 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .row { display: grid; grid-template-columns: 52px 1fr 64px; align-items: center; gap: 8px; margin: 4px 0; }
+  .row label { font-size: 12px; color: var(--ink-soft); }
+  .row output { font: 12px var(--mono); text-align: right; }
+  input[type=range] { width: 100%; accent-color: var(--magenta); }
+  button { font: 500 13px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+  button:hover { border-color: var(--dark-blue); }
+  button.on { background: var(--magenta); color: #fff; border-color: var(--magenta); }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #ik { font-size: 12px; padding: 6px 8px; border-radius: 6px; margin-top: 8px; background: color-mix(in srgb, var(--good) 12%, white); color: var(--good); }
+  #ik.bad { background: color-mix(in srgb, var(--warn) 12%, white); color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+  th { font: 500 11px var(--body); color: var(--ink-soft); text-align: right; padding: 2px 4px; }
+  th:first-child, td:first-child { text-align: left; }
+  td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--track); }
+  .bar { position: relative; height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; min-width: 50px; }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--dark-blue); }
+  .bar i.hot { background: var(--magenta); }
+  .totals { display: flex; justify-content: space-between; font: 12px var(--mono); margin-top: 6px; color: var(--ink-soft); }
+  details { margin-top: 18px; }
+  summary { font: 600 13px var(--display); text-transform: uppercase; letter-spacing: 1px; cursor: pointer; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+  .note { font-size: 12px; color: var(--ink-soft); margin-top: 8px; }
+  kbd { font: 11px var(--mono); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: #fff; }
+  #overlay { position: absolute; inset: 0; display: grid; place-items: center; background: var(--off-white); font: 600 16px var(--display); text-align: center; padding: 16px; }
+  #overlay.error { color: var(--magenta); font: 14px var(--body); }
+  #hud { position: absolute; left: 12px; top: 10px; font: 12px var(--mono); color: var(--ink-soft); pointer-events: none; }
+  @media (max-width: 760px) {
+    body { flex-direction: column; }
+    #view { flex: none; height: 52vh; }
+    #panel { width: auto; flex: 1; border-left: 0; border-top: 1px solid var(--edge); padding: 12px 16px 24px; }
+  }
+</style>
+</head>
+<body>
+<div id="view"><div id="hud"></div><div id="overlay">Loading Stewy V3…</div></div>
+<aside id="panel">
+  <h1>Stewy V3</h1>
+  <div class="sub">Six STS3215 servos (7.4 V) moving the head. MuJoCo physics in the browser.</div>
+
+  <h2>Head pose <button class="small" id="center">Centre</button></h2>
+  <div id="pose"></div>
+  <div id="ik">IK ok</div>
+
+  <h2>Moves</h2>
+  <div class="moves" id="moves"></div>
+
+  <h2>Servos</h2>
+  <table>
+    <thead><tr><th>#</th><th>goal °</th><th>actual °</th><th>load</th><th>A</th></tr></thead>
+    <tbody id="servos"></tbody>
+  </table>
+  <div class="totals"><span id="tot-current">0.00 A</span><span id="tot-power">0.0 W</span></div>
+
+  <details id="settings">
+    <summary>Settings</summary>
+    <div class="row"><label>Bus</label><input type="range" id="rate" min="10" max="200" step="10" value="100"><output id="rate-o"></output></div>
+    <div class="row"><label>Speed</label><input type="range" id="speed" min="0" max="400" step="10" value="0"><output id="speed-o"></output></div>
+    <div class="row"><label>Accel</label><input type="range" id="acc" min="0" max="5000" step="100" value="0"><output id="acc-o"></output></div>
+    <div class="row"><label>Torque</label><input type="range" id="tlim" min="10" max="100" step="5" value="100"><output id="tlim-o"></output></div>
+    <div class="row"><label>Head</label><input type="range" id="mass" min="50" max="600" step="10" value="180"><output id="mass-o"></output></div>
+    <div class="row"><label>Time</label><input type="range" id="slow" min="0.05" max="1" step="0.05" value="1"><output id="slow-o"></output></div>
+    <label class="check"><input type="checkbox" id="ghost" checked> Show the commanded head pose</label>
+    <div class="note">Bus is how often the controller sends new goal positions. Speed and Accel are the servo's goal speed and acceleration registers (0 = as fast as it can). Head is the mass of the top plate plus head: a guess until the real one is weighed.</div>
+  </details>
+
+  <details>
+    <summary>Keys</summary>
+    <div class="note">
+      <kbd>←</kbd><kbd>→</kbd> yaw · <kbd>↑</kbd><kbd>↓</kbd> pitch · <kbd>Q</kbd><kbd>E</kbd> roll ·
+      <kbd>W</kbd><kbd>S</kbd> up/down · <kbd>C</kbd> centre · <kbd>R</kbd> reset the sim
+    </div>
+  </details>
+  <div class="note" id="geom-note"></div>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
