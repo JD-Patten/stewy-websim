@@ -125,7 +125,8 @@ const pieces = [];
 for (let i = 0; i < 6; i++) {
   const sp = g.servoPts[i], e = home.armEnds[i];
   const ax = [e[0] - sp[0], e[1] - sp[1], e[2] - sp[2]], L2 = ax[0] ** 2 + ax[1] ** 2 + ax[2] ** 2;
-  const pts = [`arm-${i}`, `boot-${i}`, `armjoint-${i}`].flatMap((n) => points(byName[n]));
+  // the boots are left out: they only meet the floor (see contacts below)
+  const pts = [`arm-${i}`, `armjoint-${i}`].flatMap((n) => points(byName[n]));
   const s = (q) => ((q[0] - sp[0]) * ax[0] + (q[1] - sp[1]) * ax[1] + (q[2] - sp[2]) * ax[2]) / L2;
   for (const [lo, hi, tag] of [[-1, 0.4, "hub"], [0.36, 0.72, "beam"], [0.68, 2, "tip"]])
     pieces.push({ part: `arm-${i}`, piece: tag, body: `arm${i}`, points: hull(pts.filter((q) => { const t = s(q); return t >= lo && t <= hi; })) });
