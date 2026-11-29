@@ -427,10 +427,11 @@ function explain(r) {
 // the controller: target pose -> checks -> goal positions over the bus. A pose that fails is
 // approached as far as it safely can be (a search along the way from the last safe pose).
 function busTick() {
-  if (walking) return;   // the walker sends servo angles itself
   const off = moveOffset();
   const want = {};
   for (const k in pose) want[k] = pose[k] + (off[k] || 0);
+  // walking: the head pose (sliders + moves) is an offset on the walker's pose
+  if (walking) { walkOffset = want; return; }
   // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
   // jump can't pass through a collision; stop at the first failure (refined by bisection)
   const from = cmdPose || { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
@@ -506,11 +507,11 @@ function physicsStep() {
 }
 
 // ---------- walking: Stewy V2's walker A, its IK, V3's servos ----------
-let walker = null, walking = false, walkClock = 0;
+let walker = null, walking = false, walkClock = 0, walkOffset = null;
 const WALK_DIRS = [];   // filled once the directions are measured: [{k, mirror, label}]
 function walkTick() {
   const lim = SKELETON.servoLimit * D2R;
-  const goals = walker.step().map((g) => Math.max(-lim, Math.min(lim, g)));
+  const goals = walker.step(walkOffset).map((g) => Math.max(-lim, Math.min(lim, g)));
   goals.forEach((g, i) => servos[i].command(g - built.homeAngles[i] * D2R));
   lastGoals = goals;
 }
@@ -525,7 +526,8 @@ function setWalking(on) {
     const d = $("#walk-dir").value.split(",");
     walker.k = +d[0]; walker.mirror = d[1] === "1";
     walkClock = 0;
-    setIk(true, "Walking: Stewy V2's walker A through V2's IK. Head pose and collision checks are paused.");
+    walkOffset = null;
+    setIk(true, "Walking: Stewy V2's walker A through V2's IK. The head pose and moves add to its pose; collision checks are paused.");
   } else { cmdPose = null; setIk(true, "Stopped walking"); }
 }
 $("#walk").addEventListener("click", () => setWalking(!walking));

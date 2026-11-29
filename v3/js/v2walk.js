@@ -37,7 +37,10 @@ const SERVO_ROT = [-120, -120, 0, 0, 120, 120].map((za, i) =>
     rot("z", (za * Math.PI) / 180)));
 // pose [x, y, z (mm), roll, pitch, yaw (rad)] -> V2 firmware angles per IK leg (rad)
 export function v2FirmwareAngles(pose) {
-  const R = mm(mm(rot("z", pose[5]), rot("y", pose[4])), rot("x", pose[3]));
+  return v2AnglesRT([pose[0], pose[1], pose[2]], mm(mm(rot("z", pose[5]), rot("y", pose[4])), rot("x", pose[3])));
+}
+// the same from a translation t (mm) and a rotation matrix R
+export function v2AnglesRT(pose, R) {
   const out = new Float64Array(6);
   for (let k = 0; k < 6; k++) {
     const pr = mv(R, PLATE[k]);
@@ -50,9 +53,10 @@ export function v2FirmwareAngles(pose) {
   return out;
 }
 // V2's exact symmetry on firmware angles: rotate the legs by 120°·k, optionally mirror
+// (kept to check worldPose against)
 const ROT_IDX = [[0, 1, 2, 3, 4, 5], [2, 3, 4, 5, 0, 1], [4, 5, 0, 1, 2, 3]];
 const MIRROR = [5, 4, 3, 2, 1, 0];
-function symFirmware(fw, k, mirror) {
+export function symFirmware(fw, k, mirror) {
   let f = ROT_IDX[k].map((j) => fw[j]);
   if (mirror) f = MIRROR.map((j) => -f[j]);
   return f;
@@ -92,8 +96,21 @@ export class V2Walker {
     this.reset();
   }
   reset() { this.phase = 0; this.filt = new Float64Array(6); this.k = 0; this.mirror = false; this.pose = null; }
-  // one control step: V3 servo goals (rad from home, V3 IK legs 0..5)
-  step() {
+  // the walker's canonical pose turned into the robot's frame for direction (k, mirror):
+  // rotate 120°·k about z, then mirror y. The plate's orientation is conjugated, not just
+  // turned, because the legs relabel. IK of this pose equals V2's leg-permutation symmetry
+  // applied to IK of the canonical pose (checked to 1e-16).
+  worldPose(p) {
+    const t0 = [p[0], p[1], p[2]], R0 = mm(mm(rot("z", p[5]), rot("y", p[4])), rot("x", p[3]));
+    const Z = rot("z", (2 * Math.PI / 3) * this.k), Zt = rot("z", -(2 * Math.PI / 3) * this.k);
+    let t = mv(Z, t0), R = mm(mm(Z, R0), Zt);
+    if (this.mirror) { const S = [[1, 0, 0], [0, -1, 0], [0, 0, 1]]; t = [t[0], -t[1], t[2]]; R = mm(mm(S, R), S); }
+    return { t, R };
+  }
+  // one control step: V3 servo goals (rad from home, V3 IK legs 0..5).
+  // offset: {x, y, z (mm), roll, pitch, yaw (deg)} added to the walking pose in the robot's frame
+  // (translation added, rotation applied on top of the walker's), before V2's IK.
+  step(offset = null) {
     const P = this.P, ob = P.obs, th = (ob.forward_direction_deg * Math.PI) / 180;
     const clocks = [];
     for (const per of ob.clock_periods) { const a = (2 * Math.PI * this.phase) / per; clocks.push(Math.sin(a), Math.cos(a)); }
@@ -101,7 +118,13 @@ export class V2Walker {
     const al = P.action.filter_alpha;
     for (let i = 0; i < 6; i++) this.filt[i] += al * (a[i] - this.filt[i]);
     this.pose = P.action.pose_center.map((c0, i) => c0 + this.filt[i] * P.action.pose_scale[i]);
-    const fw = symFirmware(v2FirmwareAngles(this.pose), this.k, this.mirror);
+    const { t, R } = this.worldPose(this.pose);
+    let fw;
+    if (offset) {
+      const d = Math.PI / 180;
+      const Ro = mm(mm(rot("z", offset.yaw * d), rot("y", offset.pitch * d)), rot("x", offset.roll * d));
+      fw = v2AnglesRT([t[0] + offset.x, t[1] + offset.y, t[2] + offset.z], mm(Ro, R));
+    } else fw = v2AnglesRT(t, R);
     this.phase = (this.phase + this.dt) % ob.gait_period_s;
     return fw.map((f, i) => f - A0[i]);
   }
