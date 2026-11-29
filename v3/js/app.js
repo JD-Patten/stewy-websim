@@ -3,6 +3,7 @@ import loadMujoco from "../vendor/mujoco.js";
 import { SKELETON, makeGeometry, buildModel, solveIK } from "./robot.js";
 import { Servo, STS3215 } from "./servo.js";
 import { FaceScreen } from "./face.js";
+import { SelfCollision, PART_LABEL } from "./collision.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = Math.PI / 180;
@@ -13,8 +14,8 @@ const say = (t) => { overlay.hidden = false; overlay.textContent = t; };
 // ---------- head pose controls ----------
 // x, y, z are offsets (mm) from the home pose; angles in degrees
 const POSE_SLIDERS = [
-  ["x", "X", -30, 30, 0.5, "mm"], ["y", "Y", -30, 30, 0.5, "mm"], ["z", "Z", -35, 35, 0.5, "mm"],
-  ["roll", "Roll", -25, 25, 0.5, "°"], ["pitch", "Pitch", -25, 25, 0.5, "°"], ["yaw", "Yaw", -40, 40, 0.5, "°"],
+  ["x", "X", -60, 60, 0.5, "mm"], ["y", "Y", -60, 60, 0.5, "mm"], ["z", "Z", -60, 70, 0.5, "mm"],
+  ["roll", "Roll", -45, 45, 0.5, "°"], ["pitch", "Pitch", -45, 45, 0.5, "°"], ["yaw", "Yaw", -70, 70, 0.5, "°"],
 ];
 const pose = { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
 const sliderEls = {};
@@ -97,6 +98,7 @@ bindSetting("speed", (v) => (v ? `${v} °/s` : "max"));
 bindSetting("acc", (v) => (v ? `${v} °/s²` : "max"));
 bindSetting("tlim", (v) => `${v}%`);
 bindSetting("mass", (v) => `${v} g`, () => rebuild());
+$("#pin").addEventListener("change", () => rebuild());
 bindSetting("slow", (v) => `${v.toFixed(2)}×`);
 
 // ---------- servo table ----------
@@ -179,40 +181,88 @@ scene.add(ghost);
 const SCREEN = { centre: [-41.9, 0, 135.4], up: [0.168, 0, 0.9858], right: [0, -1, 0], w: 54.6, h: 24.4, proud: 0.25 };
 const screen = new FaceScreen(SCREEN.w, SCREEN.h);
 const GU0 = -9.81 * SCREEN.up[2];   // gravity's "up" component on the screen at home
-const faceMotion = { p: null, v: null, a: [0, 0, 0] };
+const faceMotion = { sum: new Float64Array(6), n: 0, acc: null };
 $("#liquid").addEventListener("change", (e) => screen.face.setLiquid(e.target.checked));
 // what the screen feels: gravity and its own acceleration, in its plane
 function updateFace(dt) {
-  const h = headId;
+  const h = headId, M = faceMotion;
+  if (!M.n) return;
   const R = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(data.xquat[4 * h + 1], data.xquat[4 * h + 2], data.xquat[4 * h + 3], data.xquat[4 * h])).elements;
   // column-major: R[0..2] is the head's x axis in the world, etc.
-  const toWorld = (v) => [R[0] * v[0] + R[4] * v[1] + R[8] * v[2], R[1] * v[0] + R[5] * v[1] + R[9] * v[2], R[2] * v[0] + R[6] * v[1] + R[10] * v[2]];
   const toLocal = (v) => [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[4] * v[0] + R[5] * v[1] + R[6] * v[2], R[8] * v[0] + R[9] * v[1] + R[10] * v[2]];
-  const pl = [SCREEN.centre[0] / 1000, 0, (SCREEN.centre[2] - built.zHome) / 1000];
-  const pr = toWorld(pl);
-  const p = [data.xpos[3 * h] + pr[0], data.xpos[3 * h + 1] + pr[1], data.xpos[3 * h + 2] + pr[2]];
-  const M = faceMotion;
-  if (!M.p) { M.p = p; M.v = [0, 0, 0]; M.a = [0, 0, 0]; }
-  const v = p.map((x, k) => (x - M.p[k]) / dt);
-  const a = v.map((x, k) => (x - M.v[k]) / dt);
-  const lp = 1 - Math.exp(-dt / 0.03);
-  M.a = M.a.map((x, k) => x + (a[k] - x) * lp);
-  M.p = p; M.v = v;
-  const g = toLocal([0, 0, -9.81]), al = toLocal(M.a);
-  const dotv = (u, w) => u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
-  screen.face.update(dt, { gr: dotv(g, SCREEN.right), gu: dotv(g, SCREEN.up), ar: -dotv(al, SCREEN.right), au: -dotv(al, SCREEN.up) }, GU0);
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // the head's free joint: linear velocity/acceleration in the world, angular in the head's frame
+  const acc = M.sum.map((x) => x / M.n);
+  M.sum.fill(0); M.n = 0;
+  const lp = 1 - Math.exp(-dt / 0.012);
+  M.acc = M.acc ? M.acc.map((x, k) => x + (acc[k] - x) * lp) : acc;
+  const w = [data.qvel[headDof + 3], data.qvel[headDof + 4], data.qvel[headDof + 5]];
+  const al = M.acc.slice(3, 6);
+  const rO = [SCREEN.centre[0] / 1000, 0, (SCREEN.centre[2] - built.zHome) / 1000];
+  const aOrigin = toLocal(M.acc.slice(0, 3));
+  const e = cr(al, rO), c = cr(w, cr(w, rO));
+  const aO = [aOrigin[0] + e[0] + c[0], aOrigin[1] + e[1] + c[1], aOrigin[2] + e[2] + c[2]];
+  screen.face.update(dt, { g: toLocal([0, 0, -9.81]), aO, w, al, right: SCREEN.right, up: SCREEN.up }, GU0);
   screen.draw();
 }
 
 // ---------- physics ----------
-let mujoco, model, data, built, robotGroup, bodies = [], jq = [], jv = [], headId = -1, baseId = -1;
+let mujoco, model, data, built, robotGroup, bodies = [], jq = [], jv = [], headId = -1, baseId = -1, headDof = 0;
+let collider = null, collisionData = null, lastHits = "", homeInv = {};
+const COLLISION_URL = "models/collision.json";
+settings.collide = true;
+$("#collide").addEventListener("change", (e) => { settings.collide = e.target.checked; });
+$("#shapes").addEventListener("change", () => { if (shapeGroup) shapeGroup.forEach((o) => { o.visible = $("#shapes").checked; }); });
+// every body's home pose (scene mm), inverted: what takes a base-frame part onto its body
+function computeHomes() {
+  homeInv = {};
+  for (const g of bodies) {
+    const id = g.userData.id;
+    homeInv[g.userData.body] = new THREE.Matrix4().compose(
+      new THREE.Vector3(data.xpos[3 * id] * 1000, data.xpos[3 * id + 1] * 1000, data.xpos[3 * id + 2] * 1000),
+      new THREE.Quaternion(data.xquat[4 * id + 1], data.xquat[4 * id + 2], data.xquat[4 * id + 3], data.xquat[4 * id]),
+      new THREE.Vector3(1, 1, 1)).invert();
+  }
+}
+// the collision shapes, drawn on their bodies (Settings → Show collision shapes)
+let shapeGroup = null;
+function buildShapeView() {
+  if (!collisionData || !bodies.length || !THREE.ConvexGeometry) return;
+  const byBody = {};
+  for (const g of bodies) byBody[g.userData.body] = g;
+  const mat = new THREE.MeshBasicMaterial({ color: 0xa12767, transparent: true, opacity: 0.22, depthWrite: false });
+  const edge = new THREE.LineBasicMaterial({ color: 0xa12767, transparent: true, opacity: 0.7 });
+  const show = $("#shapes").checked;
+  shapeGroup = [];
+  const lift = new THREE.Matrix4().makeTranslation(0, 0, built.baseZ);
+  for (const p of collisionData.pieces) {
+    const g = byBody[p.body]; if (!g) continue;
+    const M = homeInv[p.body].clone().multiply(lift);
+    const geo3 = new THREE.ConvexGeometry(p.points.map((q) => new THREE.Vector3(...q).applyMatrix4(M)));
+    const mesh = new THREE.Mesh(geo3, mat);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo3, 20), edge));
+    mesh.visible = show; mesh.userData.shape = true;
+    g.add(mesh); shapeGroup.push(mesh);
+  }
+  const rd = collisionData.rod;
+  for (let i = 0; i < 6; i++) {
+    const g = byBody["rod" + i]; if (!g) continue;
+    const z0 = rd.start + 4, z1 = rd.length - rd.end - 4;
+    const cyl = new THREE.CylinderGeometry(rd.radius, rd.radius, z1 - z0, 16, 1, true);
+    cyl.rotateX(Math.PI / 2); cyl.translate(0, 0, (z0 + z1) / 2);
+    const mesh = new THREE.Mesh(cyl, mat);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(cyl, 20), edge));
+    mesh.visible = show; mesh.userData.shape = true;
+    g.add(mesh); shapeGroup.push(mesh);
+  }
+}
 const geo = makeGeometry(SKELETON);
 const servos = Array.from({ length: 6 }, () => new Servo(STS3215));
 let ikOk = true, lastGoals = [0, 0, 0, 0, 0, 0], busClock = 0, cmdPose = null;
 
 function rebuild() {
   if (!mujoco) return;
-  built = buildModel(geo, { headMass: settings.mass / 1000 });
+  built = buildModel(geo, { headMass: settings.mass / 1000, contacts: collisionData && collisionData.contacts, pinned: $("#pin").checked });
   if (data && data.delete) data.delete();
   if (model && model.delete) model.delete();
   model = mujoco.MjModel.from_xml_string(built.xml);
@@ -220,6 +270,8 @@ function rebuild() {
   jq = built.joints.map((n) => model.jnt_qposadr[mujoco.mj_name2id(model, JOINT, n)]);
   jv = built.joints.map((n) => model.jnt_dofadr[mujoco.mj_name2id(model, JOINT, n)]);
   headId = mujoco.mj_name2id(model, BODY, "head");
+  headDof = model.jnt_dofadr[mujoco.mj_name2id(model, JOINT, "head_free")];
+  if (collisionData) collider = new SelfCollision(geo, built.zHome, collisionData);
   baseId = mujoco.mj_name2id(model, BODY, "base");
   // scene objects, one group per body
   if (robotGroup) scene.remove(robotGroup);
@@ -253,13 +305,18 @@ function rebuild() {
     `Parts: the Onshape assembly (skeleton.gltf).`;
   $("#geom-note").textContent = note;
   reset();
+  computeHomes();
   attachCad();
+  buildShapeView();
+  // the commanded-pose outline rides on the base
+  const baseGroup = bodies.find((g) => g.userData.body === "base");
+  if (baseGroup) baseGroup.add(ghost);
 }
 
 // ---------- CAD model (Onshape export, see build/build_model.mjs) ----------
 // Each part is in the base frame at the home pose (metres). Parent it to its sim body with the
 // body's home pose taken out, so it moves with the body from then on.
-let cad = null;
+let cad = null, cadParts = {};
 function cadBody(name) {
   const [kind, idx] = name.split("-");
   if (kind === "arm" || kind === "boot" || kind === "armjoint") return "arm" + idx;
@@ -270,6 +327,7 @@ function cadBody(name) {
 }
 function attachCad() {
   if (!cad || !robotGroup) return;
+  cadParts = {}; lastHits = "";
   const byBody = {};
   for (const g of bodies) byBody[g.userData.body] = g;
   const S = new THREE.Matrix4().makeTranslation(0, 0, built.baseZ).multiply(new THREE.Matrix4().makeScale(1000, 1000, 1000));
@@ -282,6 +340,8 @@ function attachCad() {
     const g = byBody[cadBody(node.name)];
     if (!g) { console.warn("CAD part with no sim body:", node.name); continue; }
     const obj = node.clone();
+    obj.traverse((o) => { if (o.isMesh) o.material = o.material.clone(); });
+    (cadParts[node.name] = cadParts[node.name] || []).push(obj);
     obj.matrixAutoUpdate = false;
     obj.matrix.copy(homeInv(g.userData.id)).multiply(S);
     obj.userData.cad = true;
@@ -333,7 +393,8 @@ function loadCad() {
 }
 
 function reset() {
-  faceMotion.p = null;
+  lastBase = null;
+  faceMotion.sum.fill(0); faceMotion.n = 0; faceMotion.acc = null;
   screen.face.reset();
   screen.face.setLiquid($("#liquid").checked);
   mujoco.mj_resetData(model, data);
@@ -344,19 +405,78 @@ function reset() {
 }
 
 // the controller: target pose -> IK -> goal positions over the bus
+// is this pose safe to send? reach, the servo limit, the ball joints, then self-collision
+const absPose = (p) => ({ x: p.x, y: p.y, z: built.zHome + p.z, roll: p.roll, pitch: p.pitch, yaw: p.yaw });
+function evaluate(p, all = false) {
+  const ap = absPose(p), ik = solveIK(geo, ap);
+  if (!ik.ok) return { ok: false, ik, why: "reach" };
+  if (!ik.inLimit) return { ok: false, ik, why: "limit" };
+  if (!collider || !settings.collide) return { ok: true, ik };
+  const c = collider.check(ap, ik, all);
+  return { ok: c.ok, ik, why: c.joint ? "joint" : "hit", joint: c.joint, hits: c.hits };
+}
+function explain(r) {
+  if (r.why === "reach") return "Out of reach: the rods can't get there.";
+  if (r.why === "limit") return `Past the ±${SKELETON.servoLimit}° servo limit.`;
+  if (r.why === "joint") return `S${r.joint.i + 1}'s ball joint at the ${r.joint.end} would bend ${r.joint.angle.toFixed(0)}° (limit ${collider.jointLimit}°).`;
+  const [a, b] = r.hits[0];
+  return `${PART_LABEL(a)} would hit ${PART_LABEL(b)}.`.replace(/^./, (c) => c.toUpperCase());
+}
+// the controller: target pose -> checks -> goal positions over the bus. A pose that fails is
+// approached as far as it safely can be (a search along the way from the last safe pose).
 function busTick() {
   const off = moveOffset();
-  const p = {};
-  for (const k in pose) p[k] = pose[k] + (off[k] || 0);
-  const ik = solveIK(geo, { x: p.x, y: p.y, z: built.zHome + p.z, roll: p.roll, pitch: p.pitch, yaw: p.yaw });
-  ikOk = ik.inLimit;
-  if (ikOk) {
-    lastGoals = ik.angles.map((a, i) => (a - built.homeAngles[i]) * D2R);
+  const want = {};
+  for (const k in pose) want[k] = pose[k] + (off[k] || 0);
+  // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
+  // jump can't pass through a collision; stop at the first failure (refined by bisection)
+  const from = cmdPose || { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
+  const lerp = (t) => { const q = {}; for (const k in want) q[k] = from[k] + (want[k] - from[k]) * t; return q; };
+  const span = Math.max(...Object.keys(want).map((k) => Math.abs(want[k] - from[k])));
+  const n = Math.min(60, Math.max(1, Math.ceil(span / 1.5)));
+  let r = null, send = null, blocked = null, tOk = 0;
+  for (let k = 1; k <= n; k++) {
+    const rk = evaluate(lerp(k / n));
+    if (!rk.ok) {
+      blocked = rk;
+      let lo = tOk, hi = k / n;
+      for (let it = 0; it < 7; it++) { const mid = (lo + hi) / 2, rm = evaluate(lerp(mid)); if (rm.ok) { lo = mid; r = rm; } else hi = mid; }
+      tOk = lo;
+      break;
+    }
+    r = rk; tOk = k / n;
+  }
+  if (r && tOk > 0) send = lerp(tOk);
+  if (blocked && tOk === 0) r = null;
+  if (send && r) {
+    lastGoals = r.ik.angles.map((a, i) => (a - built.homeAngles[i]) * D2R);
     lastGoals.forEach((g, i) => servos[i].command(g));
-    cmdPose = p;
-  } else if (!ik.ok) setIk(false, "Out of reach: the rods can't get there. Holding the last pose.");
-  else setIk(false, `Past the ±${SKELETON.servoLimit}° servo limit. Holding the last pose.`);
-  if (ikOk) setIk(true, "IK ok");
+    cmdPose = send;
+  }
+  ikOk = !blocked;
+  if (blocked) {
+    if (blocked.why === "hit") {
+      // name every part touching just past the stopping point, for the highlight
+      const full = evaluate(lerp(Math.min(1, tOk + 1.5 / Math.max(span, 1e-6))), true);
+      if (!full.ok && full.hits && full.hits.length) blocked.hits = full.hits;
+    }
+    setIk(false, explain(blocked) + " Stopped short.");
+    highlight(blocked.hits || [], blocked.joint);
+  } else { setIk(true, collider && settings.collide ? "Clear: no parts touching" : "IK ok"); highlight([], null); }
+}
+// tint the parts that would collide
+function highlight(hits, joint) {
+  const names = new Set();
+  for (const [a, b] of hits) for (const n of [a, b]) names.add(n);
+  if (joint) names.add(`rod-${joint.i}`);
+  const key = [...names].sort().join();
+  if (key === lastHits) return;
+  lastHits = key;
+  const expand = (n) => n.startsWith("arm-") ? [n, n.replace("arm", "boot"), n.replace("arm", "armjoint")] : [n];
+  const lit = new Set([...names].flatMap(expand));
+  for (const [n, objs] of Object.entries(cadParts)) for (const o of objs) o.traverse((m) => {
+    if (m.isMesh && m.material.emissive) m.material.emissive.setHex(lit.has(n) ? 0xb0103a : 0x000000);
+  });
 }
 let ikText = "";
 function setIk(ok, text) {
@@ -371,6 +491,8 @@ function physicsStep() {
   const qpos = data.qpos, qvel = data.qvel, ctrl = data.ctrl;
   for (let i = 0; i < 6; i++) ctrl[i] = servos[i].update(qpos[jq[i]], qvel[jv[i]], dt, spd, acc, tl);
   mujoco.mj_step(model, data);
+  for (let k = 0; k < 6; k++) faceMotion.sum[k] += data.qacc[headDof + k];
+  faceMotion.n++;
   simTime += dt;
   busClock -= dt;
   if (busClock <= 0) { busTick(); busClock += 1 / settings.rate; }
@@ -410,7 +532,7 @@ function draw() {
   }
   ghost.visible = $("#ghost").checked && !!cmdPose;
   if (cmdPose) {
-    ghost.position.set(cmdPose.x, cmdPose.y, built.baseZ + built.zHome + cmdPose.z);
+    ghost.position.set(cmdPose.x, cmdPose.y, built.zHome + cmdPose.z);   // in the base's frame
     ghost.rotation.set(cmdPose.roll * D2R, cmdPose.pitch * D2R, cmdPose.yaw * D2R, "ZYX");
   }
 }
@@ -433,13 +555,27 @@ function updateUi() {
   $("#tot-power").textContent = `${(amps * 7.4).toFixed(1)} W at 7.4 V`;
   // head tracking error: commanded vs simulated pose
   if (cmdPose) {
-    const h = headId, b = 3 * h;
+    // the head's pose in the base's frame (the base can move now)
+    const h = headId, b = 3 * h, bb = 3 * baseId;
+    const qb = new THREE.Quaternion(data.xquat[4 * baseId + 1], data.xquat[4 * baseId + 2], data.xquat[4 * baseId + 3], data.xquat[4 * baseId]);
+    const qbi = qb.clone().invert();
     const want = new THREE.Vector3(cmdPose.x, cmdPose.y, built.zHome + cmdPose.z);
-    const got = new THREE.Vector3(data.xpos[b] * 1000, data.xpos[b + 1] * 1000, data.xpos[b + 2] * 1000 - built.baseZ);
+    const got = new THREE.Vector3((data.xpos[b] - data.xpos[bb]) * 1000, (data.xpos[b + 1] - data.xpos[bb + 1]) * 1000, (data.xpos[b + 2] - data.xpos[bb + 2]) * 1000).applyQuaternion(qbi);
     const qw = new THREE.Quaternion().setFromEuler(new THREE.Euler(cmdPose.roll * D2R, cmdPose.pitch * D2R, cmdPose.yaw * D2R, "ZYX"));
-    const qg = new THREE.Quaternion(data.xquat[4 * h + 1], data.xquat[4 * h + 2], data.xquat[4 * h + 3], data.xquat[4 * h]);
+    const qg = qbi.clone().multiply(new THREE.Quaternion(data.xquat[4 * h + 1], data.xquat[4 * h + 2], data.xquat[4 * h + 3], data.xquat[4 * h]));
     $("#hud").textContent = `t ${simTime.toFixed(1)} s · head error ${want.distanceTo(got).toFixed(1)} mm, ${(qw.angleTo(qg) / D2R).toFixed(1)}°`;
   }
+}
+
+// the camera keeps its view of Stewy as it walks (moves with the base, in the floor plane)
+let lastBase = null;
+function followBase() {
+  const b = 3 * baseId, x = data.xpos[b] * 1000, y = data.xpos[b + 1] * 1000;
+  if (lastBase && $("#follow").checked) {
+    const dx = x - lastBase[0], dy = y - lastBase[1];
+    camera.position.x += dx; camera.position.y += dy; controls.target.x += dx; controls.target.y += dy;
+  }
+  lastBase = [x, y];
 }
 
 function resize() {
@@ -460,6 +596,7 @@ function frame(now) {
   draw();
   uiClock -= dt;
   if (uiClock <= 0) { updateUi(); uiClock = 0.1; }
+  followBase();
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
@@ -477,12 +614,13 @@ async function main() {
   say("Loading the physics engine…");
   const wasmBinary = await fetchWasm();
   mujoco = await loadMujoco({ wasmBinary });
+  try { collisionData = await (await fetch(COLLISION_URL)).json(); } catch (e) { console.warn("no collision shapes; self-collision checks are off", e); }
   rebuild();
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   overlay.hidden = true;
   resize();
   requestAnimationFrame(frame);
-  window.stewy = { camera, controls, face: screen.face, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

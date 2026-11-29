@@ -205,6 +205,16 @@ export function buildModel(g, opts = {}) {
   const topPoly = roundedHull(topPts, 9);
   const topZ0 = p.topZOffset + 3, topZ1 = p.topZOffset + 8;
   meshes.push({ name: "top_plate", poly: topPoly, z0: topZ0, z1: topZ1 });
+  // ground contacts (from the CAD, see build/build_model.mjs): sphere feet on the base, a
+  // convex hull for each arm's boot in that arm's frame
+  const contacts = opts.contacts || [];
+  const bootLocal = {};
+  for (const c of contacts) if (c.points) {
+    const i = +c.body.slice(3), sb = servoBodies[i];
+    const Rt = mt(mm(sb.armW, rx(home.angles[i] * D2R)));
+    bootLocal[i] = c.points.map((q) => mv(Rt, sub(q, servoPts[i])));
+    xml.push(`    <mesh name="boot${i}" vertex="${vs(bootLocal[i].flat().map((v) => v * M))}"/>`);
+  }
   for (const m of meshes) {
     const v = [];
     for (const z of [m.z0, m.z1]) for (const q of m.poly) v.push(q[0]*M, q[1]*M, z*M);
@@ -213,8 +223,14 @@ export function buildModel(g, opts = {}) {
   xml.push(`  </asset>
   <worldbody>
     <light pos="0 -0.3 0.6" dir="0 0.4 -1" directional="true"/>
-    <geom name="floor" type="plane" size="1 1 0.01" rgba="${vs(COLORS.floor)}" contype="1" conaffinity="1"/>
+    <geom name="floor" type="plane" size="3 3 0.01" rgba="${vs(COLORS.floor)}" contype="1" conaffinity="2" condim="3" friction="1 0.02 0.001"/>
     <body name="base" pos="0 0 ${f(baseZ*M)}">`);
+  // free to move unless pinned: printed base, electronics and wiring ~0.25 kg (estimate; the
+  // servos are their own bodies, 55 g each)
+  if (!opts.pinned) xml.push(`      <freejoint name="base_free"/>
+      <inertial pos="0 0 0.006" mass="0.25" diaginertia="${vs(boxInertia(0.25, 0.10, 0.10, 0.06))}"/>`);
+  // TPU feet and boots touch only the floor (contype 2 against the floor's conaffinity 2)
+  for (const c of contacts) if (c.radius) xml.push(`      <geom name="${c.part.replace("static-", "")}" type="sphere" size="${f(c.radius * M)}" pos="${vs(scale(c.center, M))}" contype="2" conaffinity="1" condim="3" friction="1.1 0.02 0.001" rgba="0 0 0 0"/>`);
   geom("base", "base_plate", "mesh", null, [0,0,0], COLORS.base, { mesh: meshes[0] });
   xml.push(`      <geom name="base_plate" type="mesh" mesh="base_plate" rgba="${vs(COLORS.base)}" mass="0.15"/>`);
 
@@ -244,6 +260,7 @@ export function buildModel(g, opts = {}) {
     joints.push(jname);
     xml.push(`      <body name="arm${i}" pos="${vs(scale(sp, M))}" quat="${vs(qArm)}">
         <joint name="${jname}" type="hinge" axis="1 0 0" range="${f(-lim - a0)} ${f(lim - a0)}" armature="0.0062" frictionloss="0.03" damping="0.002"/>`);
+    if (bootLocal[i]) xml.push(`        <geom name="boot${i}" type="mesh" mesh="boot${i}" contype="2" conaffinity="1" condim="3" friction="1.1 0.02 0.001" rgba="0 0 0 0" mass="0.002"/>`);
     // horn disc + printed arm (arm plane is the IK plane x = 0)
     geom(`arm${i}`, `horn${i}`, "cylinder", [9, 1.2], [0, 0, 0], COLORS.horn, { axis: "x" });
     geom(`arm${i}`, `armbar${i}`, "box", [2.5, L1/2, 4.5], [0, L1/2, 0], COLORS.arm);

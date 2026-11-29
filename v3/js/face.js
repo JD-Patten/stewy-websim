@@ -2,9 +2,13 @@
 // feel the head's motion, blink, and can melt into a liquid that sloshes inside the screen.
 //
 // Everything here works in screen "dots" (the fake pixels): x to the viewer's right, y down.
-// The sim feeds it the head's motion each frame as forces in the screen's plane (m/s²):
-//   gr, gu: gravity as seen in the head frame (right, up components)
-//   ar, au: the screen's own acceleration, negated (the pseudo-force you feel), right/up
+// The sim feeds it the head's motion each frame, all in the head's frame (SI units):
+//   g: gravity; aO: acceleration of the screen's centre; w, al: angular velocity and
+//   acceleration; right, up: the screen's axes.
+// Every drop (and each eye) then feels what liquid in a moving, turning container feels:
+//   gravity − aO − al × r − w × (w × r) − 2 w × v
+// (linear, Euler, centrifugal and Coriolis terms; r and v are the drop's place and speed on the
+// screen), so a roll that spins the screen in its own plane leaves the liquid behind.
 export const GRID_W = 56, GRID_H = 25;            // dots across the 55 × 24.6 mm window
 const EYE_R = 5.6;                               // eye radius, dots
 const EYE_GAP = 11.5;                            // eye centre from screen centre, dots
@@ -22,7 +26,10 @@ const K = 0.045, K_NEAR = 0.12;                  // pressure and near-pressure s
 const SIGMA = 0.02, BETA = 0.06;                 // viscosity (linear, quadratic)
 const SUB = 3;                                   // substeps per frame
 const G_SCALE = 260 / 9.81;                      // dots/s² per m/s² of gravity
-const A_SCALE = 1100 / 9.81;                     // dots/s² per m/s² of head acceleration (exaggerated slosh)
+const A_SCALE = 1400 / 9.81;                     // dots/s² per m/s² of head acceleration (exaggerated slosh)
+export const MM_PER_DOT = 54.6 / GRID_W;
+const ROT_SCALE = 1.4 * 1000 / MM_PER_DOT;      // dots/s² per m/s² of the turning terms (a bit over life size)
+const EYE_ROT = 4.0;                             // how much the eyes feel the turning terms (they sit close to the axis, so boosted)
 
 export class LiquidEyes {
   constructor() {
@@ -65,15 +72,16 @@ export class LiquidEyes {
       this.vx[i] = vel.x; this.vy[i] = vel.y;
     }
   }
-  // one frame: g = body force (dots/s²); pull: 0..1 strength of the pull back into the eyes
-  step(dt, g, pull, eyePos) {
+  // one frame: force(x, y, vx, vy) -> [fx, fy] body force on a drop (dots/s²);
+  // pull: 0..1 strength of the pull back into the eyes
+  step(dt, force, pull, eyePos) {
     const h = dt / SUB;
-    for (let s = 0; s < SUB; s++) this.substep(h, g, pull, eyePos);
+    for (let s = 0; s < SUB; s++) this.substep(h, force, pull, eyePos);
   }
-  substep(dt, g, pull, eyePos) {
+  substep(dt, force, pull, eyePos) {
     const { n, x, y, px, py, vx, vy } = this;
-    const gx = g.x * (1 - pull), gy = g.y * (1 - pull);
-    for (let i = 0; i < n; i++) { vx[i] += gx * dt; vy[i] += gy * dt; }
+    const k = 1 - pull;
+    for (let i = 0; i < n; i++) { const f = force(x[i], y[i], vx[i], vy[i]); vx[i] += f[0] * k * dt; vy[i] += f[1] * k * dt; }
     this.buildGrid();
     this.viscosity(dt);
     for (let i = 0; i < n; i++) { px[i] = x[i]; py[i] = y[i]; x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
@@ -164,7 +172,7 @@ export class Face {
     this.reset();
   }
   reset() {
-    this.o = { x: 0, y: 0 }; this.ov = { x: 0, y: 0 };   // eye lag (dots)
+    this.o = [{ x: 0, y: 0 }, { x: 0, y: 0 }]; this.ov = [{ x: 0, y: 0 }, { x: 0, y: 0 }];   // each eye's lag (dots)
     this.look = { x: 0, y: 0 }; this.lookT = { x: 0, y: 0 }; this.nextLook = 1.5;
     this.blink = 1; this.blinkT = -1; this.nextBlink = 2 + Math.random() * 3;
     this.mode = "eyes";            // eyes | liquid | pour (reabsorbing)
@@ -176,12 +184,12 @@ export class Face {
   eyePositions() {
     return [0, 1].map((e) => {
       const c = this.liquid.eyeCentre(e);
-      return { x: c.x + this.o.x + this.look.x, y: c.y + this.o.y + this.look.y };
+      return { x: c.x + this.o[e].x + this.look.x, y: c.y + this.o[e].y + this.look.y };
     });
   }
   melt() {
     if (this.mode === "liquid") return;
-    if (this.mode === "eyes") this.liquid.spawn(this.eyePositions(), { x: this.ov.x, y: this.ov.y });
+    if (this.mode === "eyes") this.liquid.spawn(this.eyePositions(), { x: (this.ov[0].x + this.ov[1].x) / 2, y: (this.ov[0].y + this.ov[1].y) / 2 });
     this.mode = "liquid"; this.pull = 0;
   }
   pour() { if (this.mode === "liquid") { this.mode = "pour"; this.pull = 0; } }
@@ -189,19 +197,39 @@ export class Face {
   startSplash() { this.splashing = true; this.melt(); }
   endSplash() { this.splashing = false; if (!this.keepLiquid) this.pour(); }
 
-  // dt: sim seconds. f: {gr, gu, ar, au} in m/s² (see top of file). gu0: gravity's up component at home
-  update(dt, f, gu0) {
+  // what a point on the screen feels (m/s², right/up), split into gravity, the linear part and
+  // the turning part. x, y in dots (y down), vx, vy in dots/s.
+  feel(m, x, y, vx, vy) {
+    const k = MM_PER_DOT / 1000, R = m.right, U = m.up;
+    const px = (x - GRID_W / 2) * k, py = (GRID_H / 2 - y) * k, ux = vx * k, uy = -vy * k;
+    const r = [R[0] * px + U[0] * py, R[1] * px + U[1] * py, R[2] * px + U[2] * py];
+    const v = [R[0] * ux + U[0] * uy, R[1] * ux + U[1] * uy, R[2] * ux + U[2] * uy];
+    const w = m.w, al = m.al;
+    const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const e = cr(al, r), wr = cr(w, r), c = cr(w, wr), co = cr(w, v);
+    const rot = [-(e[0] + c[0] + 2 * co[0]), -(e[1] + c[1] + 2 * co[1]), -(e[2] + c[2] + 2 * co[2])];
+    const d = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    return { gr: d(m.g, R), gu: d(m.g, U), lr: -d(m.aO, R), lu: -d(m.aO, U), rr: d(rot, R), ru: d(rot, U) };
+  }
+
+  // dt: sim seconds; m: the head's motion (see the top of the file); gu0: gravity's up
+  // component on the screen at home (the eyes don't sag at rest)
+  update(dt, m, gu0) {
     if (dt <= 0) return;
     dt = Math.min(dt, 1 / 30);
     this.time += dt;
-    // eye lag: a damped spring pushed by everything except the gravity it feels at rest
+    // each eye: a damped spring pushed by everything except the gravity it feels at rest
     const w = 2 * Math.PI * EYE_HZ;
-    const fx = f.gr + f.ar, fy = -((f.gu - gu0) + f.au);   // screen y is down
-    const ax = EYE_GAIN * w * w * fx - w * w * this.o.x - 2 * EYE_ZETA * w * this.ov.x;
-    const ay = EYE_GAIN * w * w * fy - w * w * this.o.y - 2 * EYE_ZETA * w * this.ov.y;
-    this.ov.x += ax * dt; this.ov.y += ay * dt;
-    this.o.x = Math.max(-EYE_MAX, Math.min(EYE_MAX, this.o.x + this.ov.x * dt));
-    this.o.y = Math.max(-EYE_MAX / 2.5, Math.min(EYE_MAX / 2.5, this.o.y + this.ov.y * dt));
+    const eyes0 = this.eyePositions();
+    for (let e = 0; e < 2; e++) {
+      const o = this.o[e], ov = this.ov[e];
+      const f = this.feel(m, eyes0[e].x, eyes0[e].y, ov.x, ov.y);
+      const fx = f.gr + f.lr + EYE_ROT * f.rr, fy = -((f.gu - gu0) + f.lu + EYE_ROT * f.ru);   // screen y is down
+      ov.x += (EYE_GAIN * w * w * fx - w * w * o.x - 2 * EYE_ZETA * w * ov.x) * dt;
+      ov.y += (EYE_GAIN * w * w * fy - w * w * o.y - 2 * EYE_ZETA * w * ov.y) * dt;
+      o.x = Math.max(-EYE_MAX, Math.min(EYE_MAX, o.x + ov.x * dt));
+      o.y = Math.max(-EYE_MAX / 2.5, Math.min(EYE_MAX / 2.5, o.y + ov.y * dt));
+    }
     // idle glances
     this.nextLook -= dt;
     if (this.nextLook <= 0) {
@@ -221,10 +249,13 @@ export class Face {
     }
     // liquid
     if (this.mode !== "eyes") {
-      const g = { x: G_SCALE * f.gr + A_SCALE * f.ar, y: -(G_SCALE * f.gu + A_SCALE * f.au) };
+      const force = (x, y, vx, vy) => {
+        const f = this.feel(m, x, y, vx, vy);
+        return [G_SCALE * f.gr + A_SCALE * f.lr + ROT_SCALE * f.rr, -(G_SCALE * f.gu + A_SCALE * f.lu + ROT_SCALE * f.ru)];
+      };
       if (this.mode === "pour") this.pull = Math.min(1, this.pull + dt / 0.9);
       const eyes = this.eyePositions();
-      this.liquid.step(dt, g, this.mode === "pour" ? this.pull : 0, eyes);
+      this.liquid.step(dt, force, this.mode === "pour" ? this.pull : 0, eyes);
       if (this.mode === "pour" && this.pull >= 1 && this.liquid.homeError(eyes) < 0.35) this.mode = "eyes";
     }
   }

@@ -92,6 +92,10 @@
     <div class="row"><label>Time</label><input type="range" id="slow" min="0.05" max="1" step="0.05" value="1"><output id="slow-o"></output></div>
     <label class="check"><input type="checkbox" id="ghost" checked> Show the commanded head pose</label>
     <label class="check"><input type="checkbox" id="cad" checked> Show the CAD model (off: simple shapes)</label>
+    <label class="check"><input type="checkbox" id="pin"> Pin the base in place (off: Stewy stands on its feet and can walk)</label>
+    <label class="check"><input type="checkbox" id="follow" checked> Camera follows Stewy</label>
+    <label class="check"><input type="checkbox" id="collide" checked> Stop before parts collide (and ball joints past 90°)</label>
+    <label class="check"><input type="checkbox" id="shapes"> Show collision shapes</label>
     <div class="note">Bus is how often the controller sends new goal positions. Speed and Accel are the servo's goal speed and acceleration registers (0 = as fast as it can). Head is the printed head's mass: about 150 g from its CAD volume, until the real one is weighed.</div>
   </details>
 
@@ -107,6 +111,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="vendor/three/GLTFLoader.js"></script>
+<script src="vendor/three/ConvexHull.js"></script>
+<script src="vendor/three/ConvexGeometry.js"></script>
 <script src="vendor/three/DRACOLoader.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
