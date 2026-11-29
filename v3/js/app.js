@@ -4,6 +4,7 @@ import { SKELETON, makeGeometry, buildModel, solveIK } from "./robot.js";
 import { Servo, STS3215 } from "./servo.js";
 import { FaceScreen } from "./face.js";
 import { SelfCollision, PART_LABEL } from "./collision.js";
+import { V2Walker } from "./v2walk.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = Math.PI / 180;
@@ -394,6 +395,7 @@ function loadCad() {
 
 function reset() {
   lastBase = null;
+  if (walker) walker.reset();
   faceMotion.sum.fill(0); faceMotion.n = 0; faceMotion.acc = null;
   screen.face.reset();
   screen.face.setLiquid($("#liquid").checked);
@@ -425,6 +427,7 @@ function explain(r) {
 // the controller: target pose -> checks -> goal positions over the bus. A pose that fails is
 // approached as far as it safely can be (a search along the way from the last safe pose).
 function busTick() {
+  if (walking) return;   // the walker sends servo angles itself
   const off = moveOffset();
   const want = {};
   for (const k in pose) want[k] = pose[k] + (off[k] || 0);
@@ -494,9 +497,39 @@ function physicsStep() {
   for (let k = 0; k < 6; k++) faceMotion.sum[k] += data.qacc[headDof + k];
   faceMotion.n++;
   simTime += dt;
+  if (walking) {
+    walkClock -= dt;
+    if (walkClock <= 0) { walkTick(); walkClock += walker.dt; }
+  }
   busClock -= dt;
   if (busClock <= 0) { busTick(); busClock += 1 / settings.rate; }
 }
+
+// ---------- walking: Stewy V2's walker A, its IK, V3's servos ----------
+let walker = null, walking = false, walkClock = 0;
+const WALK_DIRS = [];   // filled once the directions are measured: [{k, mirror, label}]
+function walkTick() {
+  const lim = SKELETON.servoLimit * D2R;
+  const goals = walker.step().map((g) => Math.max(-lim, Math.min(lim, g)));
+  goals.forEach((g, i) => servos[i].command(g - built.homeAngles[i] * D2R));
+  lastGoals = goals;
+}
+function setWalking(on) {
+  if (!walker) return;
+  walking = on;
+  $("#walk").classList.toggle("on", on);
+  $("#walk").textContent = on ? "Stop walking" : "Walk";
+  if (on) {
+    stopMove();
+    walker.reset();
+    const d = $("#walk-dir").value.split(",");
+    walker.k = +d[0]; walker.mirror = d[1] === "1";
+    walkClock = 0;
+    setIk(true, "Walking: Stewy V2's walker A through V2's IK. Head pose and collision checks are paused.");
+  } else { cmdPose = null; setIk(true, "Stopped walking"); }
+}
+$("#walk").addEventListener("click", () => setWalking(!walking));
+$("#walk-dir").addEventListener("change", () => { if (walking) { setWalking(false); setWalking(true); } });
 
 // ---------- keys ----------
 const held = new Set();
@@ -530,7 +563,7 @@ function draw() {
     g.position.set(xp[3 * id] * 1000, xp[3 * id + 1] * 1000, xp[3 * id + 2] * 1000);
     g.quaternion.set(xq[4 * id + 1], xq[4 * id + 2], xq[4 * id + 3], xq[4 * id]);
   }
-  ghost.visible = $("#ghost").checked && !!cmdPose;
+  ghost.visible = $("#ghost").checked && !!cmdPose && !walking;
   if (cmdPose) {
     ghost.position.set(cmdPose.x, cmdPose.y, built.zHome + cmdPose.z);   // in the base's frame
     ghost.rotation.set(cmdPose.roll * D2R, cmdPose.pitch * D2R, cmdPose.yaw * D2R, "ZYX");
@@ -615,12 +648,16 @@ async function main() {
   const wasmBinary = await fetchWasm();
   mujoco = await loadMujoco({ wasmBinary });
   try { collisionData = await (await fetch(COLLISION_URL)).json(); } catch (e) { console.warn("no collision shapes; self-collision checks are off", e); }
+  try {
+    walker = new V2Walker(await (await fetch("policies/v2_walk_a.json")).json());
+    console.log("V2 walker A loaded; network matches the PyTorch test vector to", walker.testError.toExponential(1));
+  } catch (e) { console.warn("walker failed to load", e); $("#walk").disabled = true; }
   rebuild();
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   overlay.hidden = true;
   resize();
   requestAnimationFrame(frame);
-  window.stewy = { camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });
