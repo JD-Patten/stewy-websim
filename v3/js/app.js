@@ -2,6 +2,7 @@
 import loadMujoco from "../vendor/mujoco.js";
 import { SKELETON, makeGeometry, buildModel, solveIK } from "./robot.js";
 import { Servo, STS3215 } from "./servo.js";
+import { FaceScreen } from "./face.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = Math.PI / 180;
@@ -60,13 +61,21 @@ for (const name of Object.keys(MOVES)) {
   $("#moves").appendChild(b);
 }
 let simTime = 0;
+const SPLASHY = /shake/i;  // moves that melt the eyes into liquid
 function startMove(name) {
   if (move && move.name === name) { stopMove(); return; }
   stopMove();
   move = { name, t0: simTime };
   moveBtns[name].classList.add("on");
+  if (SPLASHY.test(name)) screen.face.startSplash();
 }
-function stopMove() { if (move) moveBtns[move.name].classList.remove("on"); move = null; }
+function stopMove() {
+  if (move) {
+    moveBtns[move.name].classList.remove("on");
+    if (SPLASHY.test(move.name)) screen.face.endSplash();
+  }
+  move = null;
+}
 function moveOffset() {
   if (!move) return {};
   const m = MOVES[move.name], t = simTime - move.t0;
@@ -165,6 +174,36 @@ function partMesh(p) {
 const ghost = new THREE.Group();
 scene.add(ghost);
 
+// ---------- face ----------
+// the window in the CAD head (base frame, mm): 55 × 24.9 mm, tilted back 9.7°, facing −x
+const SCREEN = { centre: [-41.9, 0, 135.4], up: [0.168, 0, 0.9858], right: [0, -1, 0], w: 54.6, h: 24.4, proud: 0.25 };
+const screen = new FaceScreen(SCREEN.w, SCREEN.h);
+const GU0 = -9.81 * SCREEN.up[2];   // gravity's "up" component on the screen at home
+const faceMotion = { p: null, v: null, a: [0, 0, 0] };
+$("#liquid").addEventListener("change", (e) => screen.face.setLiquid(e.target.checked));
+// what the screen feels: gravity and its own acceleration, in its plane
+function updateFace(dt) {
+  const h = headId;
+  const R = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion(data.xquat[4 * h + 1], data.xquat[4 * h + 2], data.xquat[4 * h + 3], data.xquat[4 * h])).elements;
+  // column-major: R[0..2] is the head's x axis in the world, etc.
+  const toWorld = (v) => [R[0] * v[0] + R[4] * v[1] + R[8] * v[2], R[1] * v[0] + R[5] * v[1] + R[9] * v[2], R[2] * v[0] + R[6] * v[1] + R[10] * v[2]];
+  const toLocal = (v) => [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[4] * v[0] + R[5] * v[1] + R[6] * v[2], R[8] * v[0] + R[9] * v[1] + R[10] * v[2]];
+  const pl = [SCREEN.centre[0] / 1000, 0, (SCREEN.centre[2] - built.zHome) / 1000];
+  const pr = toWorld(pl);
+  const p = [data.xpos[3 * h] + pr[0], data.xpos[3 * h + 1] + pr[1], data.xpos[3 * h + 2] + pr[2]];
+  const M = faceMotion;
+  if (!M.p) { M.p = p; M.v = [0, 0, 0]; M.a = [0, 0, 0]; }
+  const v = p.map((x, k) => (x - M.p[k]) / dt);
+  const a = v.map((x, k) => (x - M.v[k]) / dt);
+  const lp = 1 - Math.exp(-dt / 0.03);
+  M.a = M.a.map((x, k) => x + (a[k] - x) * lp);
+  M.p = p; M.v = v;
+  const g = toLocal([0, 0, -9.81]), al = toLocal(M.a);
+  const dotv = (u, w) => u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+  screen.face.update(dt, { gr: dotv(g, SCREEN.right), gu: dotv(g, SCREEN.up), ar: -dotv(al, SCREEN.right), au: -dotv(al, SCREEN.up) }, GU0);
+  screen.draw();
+}
+
 // ---------- physics ----------
 let mujoco, model, data, built, robotGroup, bodies = [], jq = [], jv = [], headId = -1, baseId = -1;
 const geo = makeGeometry(SKELETON);
@@ -260,6 +299,16 @@ function attachCad() {
       });
     }
   }
+  // the face screen sits in the head's front window
+  if (byBody.head) {
+    const m = screen.mesh;
+    m.matrixAutoUpdate = false;
+    const [cx, cy, cz] = SCREEN.centre, [ux, uy, uz] = SCREEN.up, [rx, ry, rz] = SCREEN.right;
+    const nx = ry * uz - rz * uy, ny = rz * ux - rx * uz, nz = rx * uy - ry * ux;   // outward normal
+    const o = SCREEN.proud;
+    m.matrix.set(rx, ux, nx, cx + nx * o, ry, uy, ny, cy + ny * o, rz, uz, nz, cz - built.zHome + nz * o, 0, 0, 0, 1);
+    byBody.head.add(m);
+  }
   showCad();
 }
 function showCad() {
@@ -284,6 +333,9 @@ function loadCad() {
 }
 
 function reset() {
+  faceMotion.p = null;
+  screen.face.reset();
+  screen.face.setLiquid($("#liquid").checked);
   mujoco.mj_resetData(model, data);
   mujoco.mj_forward(model, data);
   servos.forEach((s) => s.reset(0));
@@ -404,6 +456,7 @@ function frame(now) {
   applyKeys(dt);
   const steps = Math.round((dt * settings.slow) / model.opt.timestep);
   for (let k = 0; k < steps; k++) physicsStep();
+  if (steps > 0) updateFace(steps * model.opt.timestep);
   draw();
   uiClock -= dt;
   if (uiClock <= 0) { updateUi(); uiClock = 0.1; }
@@ -430,6 +483,6 @@ async function main() {
   overlay.hidden = true;
   resize();
   requestAnimationFrame(frame);
-  window.stewy = { camera, controls, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { camera, controls, face: screen.face, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

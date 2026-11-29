@@ -276,8 +276,8 @@ export function buildModel(g, opts = {}) {
       <geom name="head_shell" type="ellipsoid" size="${vs([0.034, 0.034, 0.022])}" pos="0 0 ${f((topZ1 + 2)*M)}" rgba="${vs(COLORS.head)}"/>`);
   geom("head", "top_plate", "mesh", null, [0,0,0], COLORS.top, { mesh: meshes[1] });
   geom("head", "head_shell", "ellipsoid", [34, 34, 22], [0, 0, topZ1 + 2], COLORS.head);
-  // eyes look along +x: that is the front of the head here
-  for (const s of [-1, 1]) geom("head", `eye${s > 0 ? "L" : "R"}`, "sphere", [5], [27, s * 11, topZ1 + 12], COLORS.eye);
+  // eyes look along −x: the front of the head (the CAD head's screen window faces −x)
+  for (const s of [-1, 1]) geom("head", `eye${s > 0 ? "L" : "R"}`, "sphere", [5], [-27, s * 11, topZ1 + 12], COLORS.eye);
   for (let i = 0; i < 6; i++) {
     const t = topPts[i];
     geom("head", `post${i}`, "cylinder", [3.5, (topZ0 - t[2]) / 2], [t[0], t[1], (topZ0 + t[2]) / 2], COLORS.ball, { axis: "z" });

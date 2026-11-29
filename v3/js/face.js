@@ -1,0 +1,325 @@
+// Stewy V3's face: an HD screen drawn to look like a coarse dot-matrix display, with eyes that
+// feel the head's motion, blink, and can melt into a liquid that sloshes inside the screen.
+//
+// Everything here works in screen "dots" (the fake pixels): x to the viewer's right, y down.
+// The sim feeds it the head's motion each frame as forces in the screen's plane (m/s²):
+//   gr, gu: gravity as seen in the head frame (right, up components)
+//   ar, au: the screen's own acceleration, negated (the pseudo-force you feel), right/up
+export const GRID_W = 56, GRID_H = 25;            // dots across the 55 × 24.6 mm window
+const EYE_R = 5.6;                               // eye radius, dots
+const EYE_GAP = 11.5;                            // eye centre from screen centre, dots
+const EYE_Y = GRID_H / 2 - 0.5;
+
+// ---------------- the eyes' spring and life ----------------
+const EYE_HZ = 5.5, EYE_ZETA = 0.32;             // natural frequency and damping of the lag
+const EYE_GAIN = 0.75;                           // dots of static offset per m/s² (≈ 7 dots at 1 g)
+const EYE_MAX = 7;                               // keep the eyes on the screen
+
+// ---------------- the liquid ----------------
+const SPACING = 0.78;                            // particle spacing in the eyes, dots
+const H = 2.0;                                   // interaction radius, dots
+const K = 0.045, K_NEAR = 0.12;                  // pressure and near-pressure stiffness (per substep)
+const SIGMA = 0.02, BETA = 0.06;                 // viscosity (linear, quadratic)
+const SUB = 3;                                   // substeps per frame
+const G_SCALE = 260 / 9.81;                      // dots/s² per m/s² of gravity
+const A_SCALE = 1100 / 9.81;                     // dots/s² per m/s² of head acceleration (exaggerated slosh)
+
+export class LiquidEyes {
+  constructor() {
+    this.eyes = [this.eyeCentre(0), this.eyeCentre(1)];
+    // home positions: hex-packed discs, one list per eye
+    this.home = [];
+    for (let e = 0; e < 2; e++) {
+      const rows = Math.ceil(EYE_R / (SPACING * 0.866));
+      for (let r = -rows; r <= rows; r++) {
+        const y = r * SPACING * 0.866;
+        const off = (r & 1) ? SPACING / 2 : 0;
+        for (let x = -EYE_R - SPACING; x <= EYE_R + SPACING; x += SPACING) {
+          const xx = x + off;
+          if (xx * xx + y * y <= (EYE_R - 0.25) ** 2) this.home.push({ e, x: xx, y });
+        }
+      }
+    }
+    const n = this.n = this.home.length;
+    this.x = new Float32Array(n); this.y = new Float32Array(n);
+    this.px = new Float32Array(n); this.py = new Float32Array(n);
+    this.vx = new Float32Array(n); this.vy = new Float32Array(n);
+    this.rho0 = this.restDensity();
+    this.cells = new Map();
+  }
+  eyeCentre(e) { return { x: GRID_W / 2 + (e ? EYE_GAP : -EYE_GAP), y: EYE_Y }; }
+  // density of a particle in the middle of a packed eye, a little under it so the liquid holds together
+  restDensity() {
+    let rho = 0;
+    for (const h of this.home) if (h.e === 0) {
+      const q = Math.hypot(h.x, h.y) / H;
+      if (q < 1) rho += (1 - q) ** 2;
+    }
+    return rho * 0.92;
+  }
+  // put the particles where the eyes are, moving with them
+  spawn(eyePos, vel = { x: 0, y: 0 }) {
+    for (let i = 0; i < this.n; i++) {
+      const h = this.home[i], c = eyePos[h.e];
+      this.x[i] = c.x + h.x; this.y[i] = c.y + h.y;
+      this.vx[i] = vel.x; this.vy[i] = vel.y;
+    }
+  }
+  // one frame: g = body force (dots/s²); pull: 0..1 strength of the pull back into the eyes
+  step(dt, g, pull, eyePos) {
+    const h = dt / SUB;
+    for (let s = 0; s < SUB; s++) this.substep(h, g, pull, eyePos);
+  }
+  substep(dt, g, pull, eyePos) {
+    const { n, x, y, px, py, vx, vy } = this;
+    const gx = g.x * (1 - pull), gy = g.y * (1 - pull);
+    for (let i = 0; i < n; i++) { vx[i] += gx * dt; vy[i] += gy * dt; }
+    this.buildGrid();
+    this.viscosity(dt);
+    for (let i = 0; i < n; i++) { px[i] = x[i]; py[i] = y[i]; x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
+    this.buildGrid();
+    this.relax();
+    if (pull > 0) {
+      // reabsorb: each drop heads home, harder as the pull grows
+      const a = 0.02 + 0.22 * pull * pull;
+      for (let i = 0; i < n; i++) {
+        const hm = this.home[i], c = eyePos[hm.e];
+        x[i] += (c.x + hm.x - x[i]) * a; y[i] += (c.y + hm.y - y[i]) * a;
+      }
+    }
+    // walls: the screen's edges
+    for (let i = 0; i < n; i++) {
+      if (x[i] < 0.35) x[i] = 0.35 + Math.random() * 0.01; else if (x[i] > GRID_W - 0.35) x[i] = GRID_W - 0.35 - Math.random() * 0.01;
+      if (y[i] < 0.35) y[i] = 0.35 + Math.random() * 0.01; else if (y[i] > GRID_H - 0.35) y[i] = GRID_H - 0.35 - Math.random() * 0.01;
+    }
+    for (let i = 0; i < n; i++) {
+      vx[i] = (x[i] - px[i]) / dt; vy[i] = (y[i] - py[i]) / dt;
+      if (pull > 0) { vx[i] *= 1 - 0.3 * pull; vy[i] *= 1 - 0.3 * pull; }
+    }
+  }
+  buildGrid() {
+    const c = this.cells; c.clear();
+    for (let i = 0; i < this.n; i++) {
+      const k = ((this.x[i] / H) | 0) * 1000 + ((this.y[i] / H) | 0);
+      let a = c.get(k); if (!a) c.set(k, a = []); a.push(i);
+    }
+  }
+  forNeighbours(i, fn) {
+    const cx = (this.x[i] / H) | 0, cy = (this.y[i] / H) | 0;
+    for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+      const a = this.cells.get((cx + ox) * 1000 + cy + oy);
+      if (a) for (const j of a) if (j > i) fn(j);
+    }
+  }
+  viscosity(dt) {
+    const { x, y, vx, vy } = this;
+    for (let i = 0; i < this.n; i++) this.forNeighbours(i, (j) => {
+      const dx = x[j] - x[i], dy = y[j] - y[i], r = Math.hypot(dx, dy);
+      const q = r / H; if (q >= 1 || r < 1e-6) return;
+      const ux = dx / r, uy = dy / r;
+      const u = (vx[i] - vx[j]) * ux + (vy[i] - vy[j]) * uy;
+      if (u <= 0) return;
+      const I = dt * (1 - q) * (SIGMA * u + BETA * u * u) * 0.5;
+      vx[i] -= I * ux; vy[i] -= I * uy; vx[j] += I * ux; vy[j] += I * uy;
+    });
+  }
+  // double-density relaxation (Clavet et al. 2005)
+  relax() {
+    const { n, x, y } = this;
+    const rho = new Float32Array(n), rhoN = new Float32Array(n);
+    for (let i = 0; i < n; i++) this.forNeighbours(i, (j) => {
+      const q = Math.hypot(x[j] - x[i], y[j] - y[i]) / H;
+      if (q >= 1) return;
+      const a = (1 - q) * (1 - q), b = a * (1 - q);
+      rho[i] += a; rho[j] += a; rhoN[i] += b; rhoN[j] += b;
+    });
+    for (let i = 0; i < n; i++) {
+      const P = K * (rho[i] - this.rho0), PN = K_NEAR * rhoN[i];
+      this.forNeighbours(i, (j) => {
+        const dx = x[j] - x[i], dy = y[j] - y[i], r = Math.hypot(dx, dy);
+        const q = r / H; if (q >= 1) return;
+        const ux = r > 1e-6 ? dx / r : Math.random() - 0.5, uy = r > 1e-6 ? dy / r : Math.random() - 0.5;
+        const PJ = K * (rho[j] - this.rho0), PNJ = K_NEAR * rhoN[j];
+        const D = H * ((P + PJ) * 0.5 * (1 - q) + (PN + PNJ) * 0.5 * (1 - q) * (1 - q)) * 0.5;
+        x[i] -= D * ux; y[i] -= D * uy; x[j] += D * ux; y[j] += D * uy;
+      });
+    }
+  }
+  // mean distance of the drops from home (dots)
+  homeError(eyePos) {
+    let s = 0;
+    for (let i = 0; i < this.n; i++) {
+      const hm = this.home[i], c = eyePos[hm.e];
+      s += Math.hypot(c.x + hm.x - this.x[i], c.y + hm.y - this.y[i]);
+    }
+    return s / this.n;
+  }
+}
+
+// ---------------- the face: state machine + drawing ----------------
+export class Face {
+  constructor() {
+    this.liquid = new LiquidEyes();
+    this.field = new Float32Array(GRID_W * GRID_H);
+    this.reset();
+  }
+  reset() {
+    this.o = { x: 0, y: 0 }; this.ov = { x: 0, y: 0 };   // eye lag (dots)
+    this.look = { x: 0, y: 0 }; this.lookT = { x: 0, y: 0 }; this.nextLook = 1.5;
+    this.blink = 1; this.blinkT = -1; this.nextBlink = 2 + Math.random() * 3;
+    this.mode = "eyes";            // eyes | liquid | pour (reabsorbing)
+    this.keepLiquid = false;       // the Liquid eyes toggle
+    this.splashing = false;        // a shake melted the eyes
+    this.pull = 0;
+    this.time = 0;
+  }
+  eyePositions() {
+    return [0, 1].map((e) => {
+      const c = this.liquid.eyeCentre(e);
+      return { x: c.x + this.o.x + this.look.x, y: c.y + this.o.y + this.look.y };
+    });
+  }
+  melt() {
+    if (this.mode === "liquid") return;
+    if (this.mode === "eyes") this.liquid.spawn(this.eyePositions(), { x: this.ov.x, y: this.ov.y });
+    this.mode = "liquid"; this.pull = 0;
+  }
+  pour() { if (this.mode === "liquid") { this.mode = "pour"; this.pull = 0; } }
+  setLiquid(on) { this.keepLiquid = on; if (on) this.melt(); else if (!this.splashing) this.pour(); }
+  startSplash() { this.splashing = true; this.melt(); }
+  endSplash() { this.splashing = false; if (!this.keepLiquid) this.pour(); }
+
+  // dt: sim seconds. f: {gr, gu, ar, au} in m/s² (see top of file). gu0: gravity's up component at home
+  update(dt, f, gu0) {
+    if (dt <= 0) return;
+    dt = Math.min(dt, 1 / 30);
+    this.time += dt;
+    // eye lag: a damped spring pushed by everything except the gravity it feels at rest
+    const w = 2 * Math.PI * EYE_HZ;
+    const fx = f.gr + f.ar, fy = -((f.gu - gu0) + f.au);   // screen y is down
+    const ax = EYE_GAIN * w * w * fx - w * w * this.o.x - 2 * EYE_ZETA * w * this.ov.x;
+    const ay = EYE_GAIN * w * w * fy - w * w * this.o.y - 2 * EYE_ZETA * w * this.ov.y;
+    this.ov.x += ax * dt; this.ov.y += ay * dt;
+    this.o.x = Math.max(-EYE_MAX, Math.min(EYE_MAX, this.o.x + this.ov.x * dt));
+    this.o.y = Math.max(-EYE_MAX / 2.5, Math.min(EYE_MAX / 2.5, this.o.y + this.ov.y * dt));
+    // idle glances
+    this.nextLook -= dt;
+    if (this.nextLook <= 0) {
+      this.lookT = Math.random() < 0.35 ? { x: 0, y: 0 } : { x: (Math.random() - 0.5) * 4, y: (Math.random() - 0.5) * 1.6 };
+      this.nextLook = 1.2 + Math.random() * 3;
+    }
+    const lk = 1 - Math.exp(-dt * 18);
+    this.look.x += (this.lookT.x - this.look.x) * lk; this.look.y += (this.lookT.y - this.look.y) * lk;
+    // blinks: 160 ms, now and then a double
+    this.nextBlink -= dt;
+    if (this.nextBlink <= 0 && this.blinkT < 0) { this.blinkT = 0; this.nextBlink = Math.random() < 0.18 ? 0.32 : 2.5 + Math.random() * 4; }
+    if (this.blinkT >= 0) {
+      this.blinkT += dt;
+      const t = this.blinkT / 0.16;
+      this.blink = t < 0.5 ? 1 - 1.85 * t : t < 1 ? 0.075 + 1.85 * (t - 0.5) : 1;
+      if (t >= 1) { this.blink = 1; this.blinkT = -1; }
+    }
+    // liquid
+    if (this.mode !== "eyes") {
+      const g = { x: G_SCALE * f.gr + A_SCALE * f.ar, y: -(G_SCALE * f.gu + A_SCALE * f.au) };
+      if (this.mode === "pour") this.pull = Math.min(1, this.pull + dt / 0.9);
+      const eyes = this.eyePositions();
+      this.liquid.step(dt, g, this.mode === "pour" ? this.pull : 0, eyes);
+      if (this.mode === "pour" && this.pull >= 1 && this.liquid.homeError(eyes) < 0.35) this.mode = "eyes";
+    }
+  }
+
+  // ---------- drawing ----------
+  // brightness of each dot, 0..1
+  fieldValues() {
+    const F = this.field; F.fill(0);
+    if (this.mode === "eyes") {
+      const eyes = this.eyePositions();
+      for (const c of eyes) {
+        const rx = EYE_R, ry = Math.max(0.35, EYE_R * this.blink);
+        const x0 = Math.max(0, Math.floor(c.x - rx - 1)), x1 = Math.min(GRID_W - 1, Math.ceil(c.x + rx + 1));
+        const y0 = Math.max(0, Math.floor(c.y - ry - 1)), y1 = Math.min(GRID_H - 1, Math.ceil(c.y + ry + 1));
+        for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
+          const dx = (i + 0.5 - c.x) / rx, dy = (j + 0.5 - c.y) / ry;
+          const sd = (Math.hypot(dx, dy) - 1) * Math.min(rx, ry);   // ≈ distance outside the edge, dots
+          const v = Math.max(0, Math.min(1, 0.6 - sd));
+          F[j * GRID_W + i] = Math.max(F[j * GRID_W + i], v);
+        }
+      }
+    } else {
+      // splat the drops: a smooth bump per drop, then a soft threshold
+      const L = this.liquid, R = 1.15, R2 = R * R;
+      for (let p = 0; p < L.n; p++) {
+        const x = L.x[p], y = L.y[p];
+        const x0 = Math.max(0, Math.floor(x - R)), x1 = Math.min(GRID_W - 1, Math.floor(x + R));
+        const y0 = Math.max(0, Math.floor(y - R)), y1 = Math.min(GRID_H - 1, Math.floor(y + R));
+        for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
+          const d2 = ((i + 0.5 - x) ** 2 + (j + 0.5 - y) ** 2) / R2;
+          if (d2 < 1) F[j * GRID_W + i] += (1 - d2) * (1 - d2);
+        }
+      }
+      for (let k = 0; k < F.length; k++) { const t = Math.max(0, Math.min(1, (F[k] - 0.3) / 0.55)); F[k] = t * t * (3 - 2 * t); }
+    }
+    return F;
+  }
+}
+
+// three.js side: a rounded-rectangle screen in the head's window, drawn from a canvas
+export class FaceScreen {
+  // widthMm × heightMm; px per dot sets the canvas resolution (the "HD" panel)
+  constructor(widthMm, heightMm, pxPerDot = 12) {
+    this.face = new Face();
+    this.P = pxPerDot;
+    const cv = this.canvas = document.createElement("canvas");
+    cv.width = GRID_W * this.P; cv.height = GRID_H * this.P;
+    this.ctx = cv.getContext("2d");
+    this.sprites = this.makeSprites(24);
+    this.texture = new THREE.CanvasTexture(cv);
+    this.texture.encoding = THREE.sRGBEncoding;
+    this.texture.anisotropy = 4;
+    // rounded rectangle with UVs over its bounding box
+    const w = widthMm, h = heightMm, r = 3;
+    const s = new THREE.Shape();
+    s.moveTo(-w / 2 + r, -h / 2); s.lineTo(w / 2 - r, -h / 2); s.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
+    s.lineTo(w / 2, h / 2 - r); s.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2); s.lineTo(-w / 2 + r, h / 2);
+    s.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r); s.lineTo(-w / 2, -h / 2 + r); s.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
+    const geo = new THREE.ShapeGeometry(s, 6);
+    const pos = geo.attributes.position, uv = geo.attributes.uv;
+    for (let k = 0; k < pos.count; k++) uv.setXY(k, (pos.getX(k) + w / 2) / w, (pos.getY(k) + h / 2) / h);
+    this.mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: this.texture, toneMapped: false }));
+    this.mesh.userData.cad = true;
+    this.draw();
+  }
+  makeSprites(levels) {
+    const P = this.P, out = [];
+    for (let l = 0; l <= levels; l++) {
+      const v = l / levels;
+      const c = document.createElement("canvas"); c.width = c.height = P;
+      const g = c.getContext("2d");
+      // unlit dot (dark teal) -> lit dot (pale cyan) with a soft glow
+      const mix = (a, b) => Math.round(a + (b - a) * v);
+      const core = `rgb(${mix(20, 196)},${mix(30, 240)},${mix(36, 250)})`;
+      if (v > 0) {
+        const glow = g.createRadialGradient(P / 2, P / 2, 0, P / 2, P / 2, P * 0.62);
+        glow.addColorStop(0, `rgba(150,225,240,${0.45 * v})`); glow.addColorStop(1, "rgba(150,225,240,0)");
+        g.fillStyle = glow; g.fillRect(0, 0, P, P);
+      }
+      g.fillStyle = core;
+      g.beginPath(); g.arc(P / 2, P / 2, P * (0.36 + 0.05 * v), 0, Math.PI * 2); g.fill();
+      out.push(c);
+    }
+    return out;
+  }
+  draw() {
+    const { ctx, P, sprites } = this;
+    const F = this.face.fieldValues(), L = sprites.length - 1;
+    ctx.fillStyle = "#06090b";
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.globalCompositeOperation = "lighter";
+    for (let j = 0; j < GRID_H; j++) for (let i = 0; i < GRID_W; i++) {
+      ctx.drawImage(sprites[Math.round(F[j * GRID_W + i] * L)], i * P, j * P);
+    }
+    ctx.globalCompositeOperation = "source-over";
+    this.texture.needsUpdate = true;
+  }
+}
