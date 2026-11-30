@@ -46,6 +46,16 @@ node build_model.mjs "<path>/skeleton.gltf"
 
 That keeps the visible parts, drops the servo internals and sketch curves, names each part for the sim body it rides on (matching legs by position against the IK), and writes a Draco-compressed `models/stewy_v3.glb` (67 MB → 1.4 MB). The page decodes it with three.js's loaders in `vendor/`.
 
+## Training (RL)
+
+`rl/` has a handoff package for training outside the browser:
+- `HANDOFF.md`: frames, conventions, limits, the servo model, estimates and a baseline,
+- `stewy_v3.xml`: the MuJoCo model, with sensors,
+- `stewy_v3.py`: a Python port of the IK, servo model, self-collision check, V2 walker and step loop,
+- `test_stewy_v3.py`: checks the port against fixtures exported from this page's JavaScript.
+
+Regenerate it with `node rl/export.mjs`.
+
 ## Running it
 
 ```bash
