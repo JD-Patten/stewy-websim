@@ -749,13 +749,13 @@ async function loadScene(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   const sc = await r.json();
-  await speaker.load(Object.fromEntries(Object.entries(sc.lines).map(([k, l]) => [k, l.file])));
+  await speaker.load(Object.fromEntries(Object.entries(sc.lines).filter(([, l]) => l.file).map(([k, l]) => [k, l.file])));
   player = new ScenePlayer(sc, { base: basePlace, headHeight: 160, drive, face, speaker, mic, screen: screen.face, now: () => simTime, rate: () => settings.slow });
   set = buildSet(sc); set.visible = false; scene.add(set);
   $("#scene-title").textContent = sc.title;
   $("#steps").innerHTML = "";
   sc.steps.forEach((s) => {
-    const li = document.createElement("li"), said = s.say ? sc.lines[s.say].text : "";
+    const li = document.createElement("li"), line = sc.lines[s.say || s.hear], said = line ? line.text + (s.say && !line.file ? " (no sound yet)" : "") : "";
     li.textContent = s.name;
     if (said) { const q = document.createElement("q"); q.textContent = said; li.appendChild(q); }
     $("#steps").appendChild(li);

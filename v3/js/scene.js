@@ -2,7 +2,9 @@
 //
 // A step may have: walkTo [x, y] · turnTo "place" · say "line" · listen {max, pretend} · wait seconds, plus how
 // Stewy holds itself meanwhile: look "place" · face "mood" · tilt deg · lift mm · gesture "nod".
-// The step ends when its walk, line, answer or wait is over.
+// The step ends when its walk, line, answer or wait is over. hear "line" is what the person says during a
+// listen, shown in the step list only. A line with no "file" has no sound yet: it is held for as long as it
+// takes to say.
 //
 // The scene never touches the walker. It only asks drive() for a direction to go, so a newly
 // trained walk needs no change here.
@@ -10,6 +12,8 @@ const D2R = Math.PI / 180;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const KEYS = ["x", "y", "z", "roll", "pitch", "yaw"];
+
+const sayTime = (text) => 0.6 + text.length / 16;       // seconds, about the draft voice's pace
 
 export class ScenePlayer {
   // bot: { base() -> {x, y, yaw}, headHeight, drive(worldAngle | null), face(worldAngle) -> done, speaker, mic, screen, now() }
@@ -38,7 +42,7 @@ export class ScenePlayer {
     this.t0 = b.now(); this.end = Infinity; this.answered = false;
     b.screen.setMood(s.face || "neutral");
     if (!s.walkTo && !s.turnTo) b.drive(null);
-    if (s.say) this.end = this.t0 + 0.12 + b.speaker.say(s.say, this.t0, b.rate()) + 0.3;
+    if (s.say) this.end = this.t0 + 0.12 + (b.speaker.say(s.say, this.t0, b.rate()) || sayTime(this.scene.lines[s.say].text)) + 0.3;
     else if (s.wait) this.end = this.t0 + s.wait;
     else if (s.listen) {
       b.mic.detector.reset();

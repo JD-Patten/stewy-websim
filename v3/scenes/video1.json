@@ -45,6 +45,13 @@
       "text": "Okay. Back to your game.",
       "file": "scenes/audio/bye.mp3"
     },
+    "jdPrint": {
+      "text": "How long till my print's done?"
+    },
+    "print": {
+      "text": "About 30 more minutes. You got two more Rocket League games.",
+      "file": "scenes/audio/print.mp3"
+    },
     "losing": {
       "text": "You're losing, by the way.",
       "file": "scenes/audio/losing.mp3"
@@ -119,7 +126,7 @@
       "face": "neutral"
     },
     {
-      "name": "Walks off",
+      "name": "Starts to leave",
       "walkTo": [
         110,
         -345
@@ -128,26 +135,48 @@
       "face": "neutral"
     },
     {
-      "name": "Stops and turns back",
+      "name": "Stops when you ask",
+      "listen": {
+        "max": 12,
+        "pretend": 1.8
+      },
+      "hear": "jdPrint",
+      "look": "jd",
+      "face": "wide"
+    },
+    {
+      "name": "Turns back",
+      "turnTo": "jd",
+      "look": "jd",
+      "face": "curious"
+    },
+    {
+      "name": "Answers you",
+      "say": "print",
+      "look": "jd",
+      "face": "happy"
+    },
+    {
+      "name": "Leaves",
+      "walkTo": [
+        290,
+        -300
+      ],
+      "look": "away",
+      "face": "neutral"
+    },
+    {
+      "name": "Looks back",
       "turnTo": "jd",
       "look": "jd",
       "face": "squint"
     },
     {
-      "name": "One last thing",
+      "name": "Last shot",
       "say": "losing",
       "look": "jd",
       "face": "happy",
       "tilt": -8
-    },
-    {
-      "name": "Leaves",
-      "walkTo": [
-        270,
-        -560
-      ],
-      "look": "away",
-      "face": "neutral"
     }
   ]
 }
