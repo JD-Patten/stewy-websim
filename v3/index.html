@@ -36,6 +36,18 @@
   .walkrow button { flex: none; min-width: 120px; }
   select { font: 13px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; flex: 1; min-width: 0; }
   .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .moods { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  #display button { flex: 1; min-width: 0; }
+  .scenerow { margin: 8px 0; }
+  #steps { margin: 8px 0 10px; padding-left: 22px; font-size: 13px; color: var(--ink-soft); }
+  #steps li { padding: 3px 6px; border-radius: 6px; }
+  #steps li.on { background: var(--lime); color: var(--ink); font-weight: 500; }
+  #steps q { display: block; font-size: 12px; font-weight: 400; }
+  button:disabled { opacity: .45; cursor: default; }
+  .meter { display: grid; grid-template-columns: 52px 1fr 76px; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-soft); margin: 6px 0; }
+  .meter div { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--dark-blue); }
+  .meter span:last-child { text-align: right; }
   #ik { font-size: 12px; padding: 6px 8px; border-radius: 6px; margin-top: 8px; background: color-mix(in srgb, var(--good) 12%, white); color: var(--good); }
   #ik.bad { background: color-mix(in srgb, var(--warn) 12%, white); color: var(--warn); }
   table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
@@ -67,6 +79,21 @@
   <h1>Stewy V3</h1>
   <div class="sub">Six STS3215 servos (7.4 V) moving the head. MuJoCo physics in the browser.</div>
 
+  <h2>Scene</h2>
+  <div class="note" id="scene-title" style="margin-top:0">Loading…</div>
+  <div class="walkrow scenerow"><button id="play" disabled>Play scene</button><button id="answer" disabled>Answer for me</button></div>
+  <ol id="steps"></ol>
+  <div class="walkrow"><button class="small" id="view-desk">Desk view</button><button class="small" id="view-jd">Your view</button></div>
+  <label class="check"><input type="checkbox" id="set"> Show the desk, monitor and keyboard</label>
+
+  <h2>Voice</h2>
+  <div class="meter"><span>Speaker</span><div><i id="spk-level"></i></div><span></span></div>
+  <div class="row"><label>Volume</label><input type="range" id="vol" min="0" max="100" step="5" value="100"><output id="vol-o">100%</output></div>
+  <label class="check"><input type="checkbox" id="small-speaker" checked> Sound like a small speaker</label>
+  <div class="meter"><span>Mic</span><div><i id="mic-level"></i></div><span id="mic-state">off</span></div>
+  <button id="mic">Turn mic on</button>
+  <div class="note" id="mic-note">Uses your computer's mic to hear when you start and stop talking. It doesn't understand words, and nothing is recorded or sent. With it off, scenes pause as if you had answered.</div>
+
   <h2>Head pose <button class="small" id="center">Centre</button></h2>
   <div id="pose"></div>
   <div id="ik">IK ok</div>
@@ -77,16 +104,32 @@
   <h2>Walk</h2>
   <div class="walkrow"><button id="walk">Walk</button>
     <select id="walk-dir" aria-label="Walking direction">
-      <option value="2,1" selected>35° left of the head · 31 mm/s</option>
-      <option value="2,0">40° right of the head · 27 mm/s</option>
-      <option value="0,1">60° right of the head · 30 mm/s</option>
-      <option value="0,0">70° left of the head · 32 mm/s</option>
-      <option value="1,1">140° left (backward) · 27 mm/s</option>
-      <option value="1,0">160° left (backward) · 28 mm/s</option>
+      <optgroup label="V3's own gaits">
+        <option value="fwd" selected>Forward</option>
+        <option value="back">Backward</option>
+        <option value="tl">Turn left</option>
+        <option value="tr">Turn right</option>
+        <option value="fl">120° left</option>
+        <option value="fr">120° right</option>
+        <option value="bl">60° left</option>
+        <option value="br">60° right</option>
+      </optgroup>
+      <optgroup label="V2's walker, borrowed">
+        <option value="2,1">35° left</option>
+        <option value="2,0">40° right</option>
+        <option value="0,1">60° right</option>
+        <option value="0,0">70° left</option>
+        <option value="1,1">140° left</option>
+        <option value="1,0">160° left</option>
+      </optgroup>
     </select></div>
-  <div class="note">Stewy V2's best walker (A: fast, steady, smooth; no IMU), run through V2's own IK. Its servo angles go straight to V3's servos, measured from home with the same up and down. The six directions are its 120° turns and mirror images; headings and speeds were measured on V3 over 4 s. Some drift into a turn. While walking, the head pose sliders and moves add to the walker's pose.</div>
+  <div class="note">V3's gaits copy when V2's arm tips push on the ground, then improve on it by search in this physics model. They use a clock and no sensors, and haven't been tried on a real robot. Head poses and moves add to the walk but slow it down a lot, because the head's motion is what moves the legs.</div>
 
   <h2>Face</h2>
+  <div class="walkrow" id="display" role="group" aria-label="Display"><button data-d="lcd">16×2 LCD</button><button data-d="dots">Dot matrix</button></div>
+  <div class="moods" id="moods"><button class="small" data-m="neutral">Neutral</button><button class="small" data-m="happy">Happy</button><button class="small" data-m="wide">Wide</button><button class="small" data-m="curious">Curious</button><button class="small" data-m="squint">Squint</button></div>
+  <div class="note" id="lcd-info">The 1602 LCD you have. It holds only 8 custom shapes, so both eyes share them and always match. Its dots take about a fifth of a second to change, so moves are slower and blur. <span id="lcd-stat"></span></div>
+  <div class="note" id="dots-info">The original 56 × 25 dot screen, with liquid eyes.</div>
   <label class="check"><input type="checkbox" id="liquid"> Liquid eyes: the eyes melt and slosh around the screen</label>
   <div class="note">Shake and Fast shake melt the eyes either way; they pour back in when the move ends.</div>
 

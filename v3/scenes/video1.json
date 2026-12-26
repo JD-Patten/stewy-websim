@@ -1,0 +1,153 @@
+{
+  "title": "Video 1: Claude has a question",
+  "about": "Positions are in mm on the desk, angles in degrees. At angle 0 Stewy's front points along -x, toward JD.",
+  "start": [
+    190,
+    -490,
+    -60
+  ],
+  "places": {
+    "jd": [
+      -620,
+      30,
+      420
+    ],
+    "monitor": [
+      330,
+      120,
+      260
+    ],
+    "away": [
+      600,
+      -900,
+      90
+    ],
+    "keyboard": [
+      -215,
+      120,
+      20
+    ]
+  },
+  "lines": {
+    "hey": {
+      "text": "Hey! Claude has a question for you.",
+      "file": "scenes/audio/hey.mp3"
+    },
+    "ask": {
+      "text": "It's about the website. Should the reserve button be blue, or green?",
+      "file": "scenes/audio/ask.mp3"
+    },
+    "got": {
+      "text": "Got it. I'll tell Claude.",
+      "file": "scenes/audio/got.mp3"
+    },
+    "bye": {
+      "text": "Okay. Back to your game.",
+      "file": "scenes/audio/bye.mp3"
+    },
+    "losing": {
+      "text": "You're losing, by the way.",
+      "file": "scenes/audio/losing.mp3"
+    }
+  },
+  "steps": [
+    {
+      "name": "Walks up",
+      "walkTo": [
+        45,
+        -225
+      ],
+      "look": "jd",
+      "face": "neutral"
+    },
+    {
+      "name": "Turns to you",
+      "turnTo": "jd",
+      "look": "jd",
+      "face": "neutral"
+    },
+    {
+      "name": "Checks if you're busy",
+      "wait": 1.1,
+      "look": "monitor",
+      "face": "curious",
+      "tilt": 8
+    },
+    {
+      "name": "Gets your attention",
+      "say": "hey",
+      "look": "jd",
+      "face": "happy",
+      "lift": 12
+    },
+    {
+      "name": "Waits for you to look up",
+      "listen": {
+        "max": 8,
+        "pretend": 1.4
+      },
+      "look": "jd",
+      "face": "wide"
+    },
+    {
+      "name": "Asks the question",
+      "say": "ask",
+      "look": "jd",
+      "face": "neutral"
+    },
+    {
+      "name": "Listens to your answer",
+      "listen": {
+        "max": 12,
+        "pretend": 1.8
+      },
+      "look": "jd",
+      "face": "wide",
+      "tilt": 11
+    },
+    {
+      "name": "Understands",
+      "say": "got",
+      "look": "jd",
+      "face": "happy",
+      "gesture": "nod"
+    },
+    {
+      "name": "Lets you go",
+      "say": "bye",
+      "look": "jd",
+      "face": "neutral"
+    },
+    {
+      "name": "Walks off",
+      "walkTo": [
+        110,
+        -345
+      ],
+      "look": "away",
+      "face": "neutral"
+    },
+    {
+      "name": "Stops and turns back",
+      "turnTo": "jd",
+      "look": "jd",
+      "face": "squint"
+    },
+    {
+      "name": "One last thing",
+      "say": "losing",
+      "look": "jd",
+      "face": "happy",
+      "tilt": -8
+    },
+    {
+      "name": "Leaves",
+      "walkTo": [
+        270,
+        -560
+      ],
+      "look": "away",
+      "face": "neutral"
+    }
+  ]
+}
