@@ -85,8 +85,8 @@ Anchor points come from the firmware's `computePts`. The servo frames are `Rx(π
 
 Datasheet values at 7.4 V:
 - stall torque 19.5 kg·cm (1.91 N·m),
-- no-load speed 0.222 s/60° (4.72 rad/s),
-- stall current 2.7 A, no-load current 0.24 A,
+- no-load speed 0.192 s/60° (5.45 rad/s) (corrected Dec 26; older code used 0.222),
+- stall current 2.5 A, no-load current 0.15 A,
 - 12-bit encoder (4096 steps per turn), gear ratio 1:345.
 
 The model:

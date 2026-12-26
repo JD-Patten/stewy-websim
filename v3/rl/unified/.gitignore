@@ -1,0 +1,3 @@
+*.so
+build_*.xml*
+__pycache__/

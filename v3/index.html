@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stewy V3 Sim</title>
+<meta name="claude:search" content="A 3D physics simulator of Stewy V3, a small six-motor walking desk robot. Steer him with a pad or the W A S D keys, mix walking and turning, watch a tour, make him jump with different motor gearings and weights, pose his head, change his face and play a scripted scene.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
@@ -35,6 +36,13 @@
   .walkrow { display: flex; gap: 8px; }
   .walkrow button { flex: none; min-width: 120px; }
   select { font: 13px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; flex: 1; min-width: 0; }
+  .drive { display: flex; gap: 16px; align-items: center; }
+  #pad { position: relative; flex: none; width: 132px; height: 132px; border-radius: 50%; background: #fff; border: 1px solid var(--edge); touch-action: none; cursor: grab; }
+  #pad:active { cursor: grabbing; }
+  #knob { position: absolute; left: 46px; top: 46px; width: 38px; height: 38px; border-radius: 50%; background: var(--magenta); pointer-events: none; }
+  #pad span { position: absolute; left: 0; right: 0; text-align: center; font-size: 11px; color: var(--ink-soft); pointer-events: none; }
+  #pad .n { top: 5px; } #pad .s { bottom: 5px; }
+  .side { flex: 1; min-width: 0; font-size: 12px; color: var(--ink-soft); }
   .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .moods { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
   #display button { flex: 1; min-width: 0; }
@@ -79,6 +87,23 @@
   <h1>Stewy V3</h1>
   <div class="sub">Six STS3215 servos (7.4 V) moving the head. MuJoCo physics in the browser.</div>
 
+  <h2>Walk</h2>
+  <div class="drive">
+    <div id="pad" role="application" aria-label="Steering pad: drag to walk"><i id="knob"></i><span class="n">Forward</span><span class="s">Back</span></div>
+    <div class="side">
+      <label for="turn">Turn</label><input type="range" id="turn" min="-100" max="100" value="0" aria-label="Turn left or right">
+      <div class="walkrow"><button id="show-off">Show me a tour</button></div>
+      <label class="check"><input type="checkbox" id="hold" checked> Hold heading with the IMU</label>
+    </div>
+  </div>
+  <div class="note"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Q</kbd><kbd>E</kbd> turn · hold <kbd>Shift</kbd> to go slower. One pattern covers every direction, so you can mix them.</div>
+
+  <h2>Jump</h2>
+  <div class="walkrow"><button id="jump">Jump</button>
+    <select id="version" aria-label="Motor version"><option value="C001">C001 · 1:345 (planned)</option><option value="C044">C044 · 1:191</option><option value="C046">C046 · 1:147</option><option value="X70">1:70 (doesn't exist)</option></select></div>
+  <div class="row"><label>Weight</label><input type="range" id="weight" min="640" max="1100" step="2" value="862"><output id="weight-o"></output></div>
+  <div class="note" id="jump-note">Pick a motor and a weight, then jump. <kbd>J</kbd> works too.</div>
+
   <h2>Scene</h2>
   <div class="note" id="scene-title" style="margin-top:0">Loading…</div>
   <div class="walkrow scenerow"><button id="play" disabled>Play scene</button><button id="answer" disabled>Answer for me</button></div>
@@ -100,30 +125,6 @@
 
   <h2>Moves</h2>
   <div class="moves" id="moves"></div>
-
-  <h2>Walk</h2>
-  <div class="walkrow"><button id="walk">Walk</button>
-    <select id="walk-dir" aria-label="Walking direction">
-      <optgroup label="V3's own gaits">
-        <option value="fwd" selected>Forward</option>
-        <option value="back">Backward</option>
-        <option value="tl">Turn left</option>
-        <option value="tr">Turn right</option>
-        <option value="fl">120° left</option>
-        <option value="fr">120° right</option>
-        <option value="bl">60° left</option>
-        <option value="br">60° right</option>
-      </optgroup>
-      <optgroup label="V2's walker, borrowed">
-        <option value="2,1">35° left</option>
-        <option value="2,0">40° right</option>
-        <option value="0,1">60° right</option>
-        <option value="0,0">70° left</option>
-        <option value="1,1">140° left</option>
-        <option value="1,0">160° left</option>
-      </optgroup>
-    </select></div>
-  <div class="note">V3's gaits copy when V2's arm tips push on the ground, then improve on it by search in this physics model. They use a clock and no sensors, and haven't been tried on a real robot. Head poses and moves add to the walk but slow it down a lot, because the head's motion is what moves the legs.</div>
 
   <h2>Face</h2>
   <div class="walkrow" id="display" role="group" aria-label="Display"><button data-d="lcd">16×2 LCD</button><button data-d="dots">Dot matrix</button></div>
@@ -158,10 +159,36 @@
   </details>
 
   <details>
+    <summary>Earlier gaits</summary>
+    <div class="walkrow"><button id="walk">Walk</button>
+    <select id="walk-dir" aria-label="Walking direction">
+      <optgroup label="V3's own gaits">
+        <option value="fwd" selected>Forward</option>
+        <option value="back">Backward</option>
+        <option value="tl">Turn left</option>
+        <option value="tr">Turn right</option>
+        <option value="fl">120° left</option>
+        <option value="fr">120° right</option>
+        <option value="bl">60° left</option>
+        <option value="br">60° right</option>
+      </optgroup>
+      <optgroup label="V2's walker, borrowed">
+        <option value="2,1">35° left</option>
+        <option value="2,0">40° right</option>
+        <option value="0,1">60° right</option>
+        <option value="0,0">70° left</option>
+        <option value="1,1">140° left</option>
+        <option value="1,0">160° left</option>
+      </optgroup>
+    </select></div>
+      <div class="note">The separate recordings this walk replaced, kept to compare. They stop between directions.</div>
+  </details>
+
+  <details>
     <summary>Keys</summary>
     <div class="note">
-      <kbd>←</kbd><kbd>→</kbd> yaw · <kbd>↑</kbd><kbd>↓</kbd> pitch · <kbd>Q</kbd><kbd>E</kbd> roll ·
-      <kbd>W</kbd><kbd>S</kbd> up/down · <kbd>C</kbd> centre · <kbd>R</kbd> reset the sim
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Shift</kbd> slow · <kbd>J</kbd> jump ·
+      <kbd>←</kbd><kbd>→</kbd> head yaw · <kbd>↑</kbd><kbd>↓</kbd> head pitch · <kbd>C</kbd> centre · <kbd>R</kbd> reset the sim
     </div>
   </details>
   <div class="note" id="geom-note"></div>

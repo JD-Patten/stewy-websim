@@ -1,12 +1,14 @@
 // Stewy V3 sim page: MuJoCo (WebAssembly) physics, three.js drawing, six simulated STS3215s.
 import loadMujoco from "../vendor/mujoco.js";
 import { SKELETON, makeGeometry, buildModel, solveIK } from "./robot.js";
-import { Servo, STS3215 } from "./servo.js";
+import { Servo, STS3215, VERSIONS } from "./servo.js";
 import { FaceScreen } from "./face.js";
 import { LcdScreen } from "./lcd.js";
 import { SelfCollision, PART_LABEL } from "./collision.js";
 import { V2Walker } from "./v2walk.js";
 import { GaitWalker } from "./gait.js";
+import { UnifiedWalker } from "./unified.js";
+import { Jumper } from "./jump.js";
 import { Speaker, Mic } from "./audio.js";
 import { ScenePlayer } from "./scene.js";
 import { buildSet } from "./set.js";
@@ -105,6 +107,10 @@ bindSetting("acc", (v) => (v ? `${v} °/s²` : "max"));
 bindSetting("tlim", (v) => `${v}%`);
 bindSetting("mass", (v) => `${v} g`, () => rebuild());
 $("#pin").addEventListener("change", () => rebuild());
+// servo version and body weight: what the jump tests are about
+let version = "C001";
+bindSetting("weight", (v) => `${v} g`, () => rebuild());
+$("#version").addEventListener("change", (e) => { version = e.target.value; servos.forEach((s) => { s.s = VERSIONS[version]; }); rebuild(); });
 bindSetting("slow", (v) => `${v.toFixed(2)}×`);
 
 // ---------- servo table ----------
@@ -285,7 +291,9 @@ let ikOk = true, lastGoals = [0, 0, 0, 0, 0, 0], busClock = 0, cmdPose = null;
 
 function rebuild() {
   if (!mujoco) return;
-  built = buildModel(geo, { headMass: settings.mass / 1000, contacts: collisionData && collisionData.contacts, pinned: $("#pin").checked });
+  // the motors, arms, rods and boots weigh 462 g; the rest is the printed base with its electronics, and the head
+  const headMass = settings.mass / 1000, baseMass = Math.max(0.03, settings.weight / 1000 - 0.462 - headMass);
+  built = buildModel(geo, { headMass, baseMass, armature: VERSIONS[version].armature, friction: VERSIONS[version].friction, contacts: collisionData && collisionData.contacts, pinned: $("#pin").checked });
   if (data && data.delete) data.delete();
   if (model && model.delete) model.delete();
   model = mujoco.MjModel.from_xml_string(built.xml);
@@ -419,7 +427,9 @@ function reset() {
   lastBase = null;
   if (walker) walker.reset();
   yaws = [];
-  if (gaits) { gaits.reset(); gaiting = false; updateWalkButton(); }
+  if (gaits) { gaits.reset(); gaiting = false; }
+  if (uni) { uni.reset(); driving = false; steerYaw = null; }
+  jumper = null; updateWalkButton();
   faceMotion.sum.fill(0); faceMotion.n = 0; faceMotion.acc = null;
   screen.face.reset(); lcd.reset();
   screen.face.setLiquid($("#liquid").checked);
@@ -456,7 +466,7 @@ function busTick() {
   const act = player && player.running ? player.offset : null;     // a scene holds the head too
   for (const k in pose) want[k] = pose[k] + (off[k] || 0) + (act ? act[k] : 0);
   // walking: the head pose (sliders + moves) is an offset on the walker's pose
-  if (walking || gaiting) { walkOffset = want; return; }
+  if (walking || gaiting || driving || jumper) { walkOffset = want; return; }
   // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
   // jump can't pass through a collision; stop at the first failure (refined by bisection)
   const from = cmdPose || { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
@@ -524,7 +534,13 @@ function physicsStep() {
   faceMotion.n++;
   simTime += dt;
   if (player) player.tick(dt);
-  if (walking) {
+  if (jumper) {
+    walkClock -= dt;
+    if (walkClock <= 0) { jumpTick(); walkClock += 0.005; }
+  } else if (driving) {
+    walkClock -= dt;
+    if (walkClock <= 0) { driveTick(); walkClock += uni.dt; }
+  } else if (walking) {
     walkClock -= dt;
     if (walkClock <= 0) { walkTick(); walkClock += walker.dt; }
   } else if (gaiting) {
@@ -560,6 +576,7 @@ function setWalking(on, dir = null) {
 }
 function startWalk() {
   const v = $("#walk-dir").value;
+  endDrive();
   if (GAIT_DIRS[v]) { if (walking) setWalking(false); setGait(...GAIT_DIRS[v]); }
   else { if (gaiting) { gaits.reset(); gaiting = false; } if (walking) setWalking(false); setWalking(true); }
   updateWalkButton();
@@ -576,51 +593,112 @@ const GAIT_DIRS = { fwd: ["forward", 0, false], back: ["back", 0, false], fl: ["
   bl: ["back", 2, false], br: ["back", 1, false], tl: ["turn", 0, false], tr: ["turn", 0, true] };
 function setGait(name, k = 0, mirror = false) {
   if (!gaits) return;
-  if (name && !gaiting) { if (walking) setWalking(false); stopMove(); gaiting = true; walkClock = 0; walkOffset = null; setIk(true, "Walking: V3's own gait. Head poses add to it as far as the legs allow."); }
+  if (name && !gaiting) { endDrive(); if (walking) setWalking(false); stopMove(); gaiting = true; walkClock = 0; walkOffset = null; setIk(true, "Playing one of the earlier, separate gaits."); }
   gaits.set(name, k, mirror);
 }
 function gaitTick() {
-  const was = gaits.cur, goals = gaits.step(walkOffset);
-  if (was !== gaits.cur) yaws = [];
-  noteYaw(); if (yaws.length > 400) yaws.splice(0, 200);
-  lastGoals = goals.map((g, i) => (g - built.homeAngles[i]) * D2R);
+  lastGoals = gaits.step(walkOffset).map((g, i) => (g - built.homeAngles[i]) * D2R);
   lastGoals.forEach((g, i) => servos[i].command(g));
   if (!gaits.active) { gaiting = false; cmdPose = walkOffset ? { ...walkOffset } : null; updateWalkButton(); }
 }
 function updateWalkButton() {
   const on = walking || (gaiting && !!gaits.want);
-  $("#walk").classList.toggle("on", on); $("#walk").textContent = on ? "Stop walking" : "Walk";
+  $("#walk").classList.toggle("on", on); $("#walk").textContent = on ? "Stop" : "Play old gait";
 }
-// Go toward a direction in the world (rad): turn to face it, then walk forward. null stops.
-// Stewy sways as it steps, so steer by the heading averaged over the last full cycle.
+// ---------- the one walk: steer with (forward, left, turn), in any mix ----------
+let uni = null, driving = false, jumper = null, jumpPlan = null, steerYaw = null, offNow = { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
+const homeIk = () => solveIK(geo, absPose({ x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 })).angles;
+// how far the held head pose moves each servo; the walk is added on top
+function headServo(o) {
+  for (let s = 1; s > 0.05; s *= 0.7) {
+    const r = solveIK(geo, absPose({ x: o.x * s, y: o.y * s, z: o.z * s, roll: o.roll * s, pitch: o.pitch * s, yaw: o.yaw * s }));
+    if (r.ok && r.inLimit) { const h = homeIk(); return r.angles.map((v, i) => (v - h[i]) * D2R); }
+  }
+  return [0, 0, 0, 0, 0, 0];
+}
+function endDrive() { if (driving) { driving = false; uni.reset(); steerYaw = null; } }
+let steerNow = [0, 0, 0], off = [], lean = 0, ask = 0;
+function steer(f, l, t) {
+  if (!uni) return;
+  steerNow = [f, l, t];
+  if (!driving) {
+    if (!f && !l && !t) return;
+    if (jumper) return;
+    if (walking) setWalking(false);
+    if (gaiting) { gaits.reset(); gaiting = false; }
+    offNow = cmdPose ? { ...cmdPose } : { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
+    stopMove(); uni.reset(); yaws = []; driving = true; walkClock = 0; walkOffset = null; steerYaw = null;
+    setIk(true, "Walking: one pattern for every direction. A held head pose is added at up to half strength.");
+    updateWalkButton();
+  }
+  uni.steer(f, l, t);
+}
+function driveTick() {
+  noteYaw(); if (yaws.length > 1200) yaws.splice(0, 600);
+  // hold the heading with the IMU: keep a target heading that turns at the rate the stick asks for, and
+  // lean the steering by how far off he is, averaged over one stride so his sway doesn't count
+  if ($("#hold").checked && uni.effort > 0.05 && (steerNow[0] || steerNow[1])) {
+    const y = yaws[yaws.length - 1], m = Math.max(1, Math.hypot(...steerNow));
+    if (steerYaw === null) { steerYaw = y; off = []; lean = 0; }
+    ask += (steerNow[2] / m - ask) * uni.dt / 0.18;
+    steerYaw += ask * uni.p.speed.turn * D2R * uni.dt;
+    if (steerNow[2] && Math.abs(steerYaw - y) > 0.6) steerYaw = y + 0.6 * Math.sign(steerYaw - y);
+    off.push(steerYaw - y); if (off.length > 600) off.splice(0, 300);
+    const w = off.slice(-Math.round(uni.stride / uni.dt)), e = w.reduce((s, b) => s + b, 0) / w.length;
+    lean = Math.max(-0.35, Math.min(0.35, lean + 0.5 * e * uni.dt));
+    uni.steer(steerNow[0], steerNow[1], steerNow[2] + Math.max(-0.5, Math.min(0.5, 1.1 * e + lean)));
+  } else { steerYaw = null; ask = 0; uni.steer(...steerNow); }
+  // ease the held head pose in and out, so a look never jolts the legs
+  const want = walkOffset || offNow, k = 1 - Math.exp(-uni.dt / 0.15), amt = 1 - 0.5 * Math.min(1, uni.effort * 2);
+  for (const n in offNow) offNow[n] += ((want[n] || 0) * amt - offNow[n]) * k;
+  const g = uni.step(), h = headServo(offNow), lim = SKELETON.servoLimit * D2R;
+  lastGoals = g.map((v, i) => Math.max(-lim, Math.min(lim, v + h[i])));
+  lastGoals.forEach((v, i) => servos[i].command(v));
+  if (uni.still && steerNow.every((v) => !v)) { driving = false; cmdPose = { ...offNow }; updateWalkButton(); setIk(true, "Standing"); }
+}
+function jump() {
+  if (jumper || !jumpPlan) return;
+  if (player && player.running) return;
+  stopMove(); centre(); if (walking) setWalking(false); if (gaiting) { gaits.reset(); gaiting = false; } endDrive(); steerNow = [0, 0, 0];
+  jumper = new Jumper(jumpPlan[version], lastGoals); walkClock = 0; jumpLog = { base: 0, best: 0, air: 0, now: 0 };
+}
+let jumpLog = null;
+function jumpTick() {
+  const g = jumper.step(0.005);
+  lastGoals = g; g.forEach((v, i) => servos[i].command(v));
+  // airborne when nothing touches the floor
+  if (jumper.t > jumper.p.wind + jumper.p.hold) {
+    if (data.ncon === 0) { jumpLog.now += 0.005; jumpLog.air = Math.max(jumpLog.air, jumpLog.now); } else jumpLog.now = 0;
+  }
+  if (jumper.done) {
+    const ms = jumpLog.air * 1000;
+    $("#jump-note").textContent = ms < 20 ? "He didn't leave the floor." : `In the air for ${ms.toFixed(0)} ms, which is a ${(9.81 * jumpLog.air ** 2 / 8 * 1000).toFixed(0)} mm jump.`;
+    jumper = null; cmdPose = { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
+  }
+}
+// heading, averaged over one stride so the sway of walking doesn't count
 let yaws = [];
 function noteYaw() {
   const y = basePlace().yaw, last = yaws.length ? yaws[yaws.length - 1] : y;
   yaws.push(last + Math.atan2(Math.sin(y - last), Math.cos(y - last)));
 }
 function heading() {
-  const c = gaits.cur, n = c ? gaits.g[c.name].table.length : 0;
-  if (!gaiting || yaws.length < n || !n) return basePlace().yaw;
-  const avg = yaws.slice(-n).reduce((a, b) => a + b, 0) / n;
-  // while turning, the average is half a cycle behind
-  return c.name === "turn" ? avg + (c.mirror ? -1 : 1) * gaits.g.turn.speed * gaits.amp * D2R * (n / 2) * gaits.dt : avg;
+  if (!driving || yaws.length < 20) return basePlace().yaw;
+  const w = yaws.slice(-Math.round(uni.stride / uni.dt));       // one stride: its average is half a stride behind
+  return w.reduce((s, b) => s + b, 0) / w.length + (w[w.length - 1] - w[0]) / 2;
 }
 const turnGap = (angle) => { const d = angle - heading() - Math.PI; return Math.atan2(Math.sin(d), Math.cos(d)) / D2R; };
-const cycles = () => (gaits.cur ? gaits.i / gaits.g[gaits.cur.name].table.length : 0);
+// Go toward a direction in the world (rad), curving round to face it on the way. null stops.
+const clamp1 = (v) => Math.max(-1, Math.min(1, v));
 function drive(angle) {
-  if (angle === null) { setGait(null); return; }
-  const w = gaits.want && gaits.want.name;
-  if (w && gaits.cur && gaits.cur.name === w && cycles() < 1) return;      // finish a cycle before judging
-  if (w && (!gaits.cur || gaits.cur.name !== w)) return;                    // still changing gait
-  const e = turnGap(angle);
-  if (Math.abs(e) > (w === "turn" ? 9 : 16)) setGait("turn", 0, e < 0); else setGait("forward");
+  if (angle === null) { if (driving) steer(0, 0, 0); return; }
+  const e = turnGap(angle), a = Math.abs(e);
+  steer(Math.max(0, Math.cos(Math.min(90, a * 1.4) * D2R)), 0, clamp1(e / 35));
 }
-function face(angle) {                    // turn in place toward a direction; true once there
-  if (gaiting && !gaits.want) return false;
+function face(angle) {                    // turn in place toward a direction; true once there and still
   const e = turnGap(angle);
-  if (Math.abs(e) < (gaiting ? 9 : 12)) { if (!gaiting) return true; setGait(null); return false; }
-  // the short way round, unless already going and it is nearly behind
-  if (!(gaiting && gaits.want && gaits.want.name === "turn" && Math.abs(e) > 150)) setGait("turn", 0, e < 0);
+  if (Math.abs(e) < 7 || (!driving && Math.abs(e) < 10)) { if (!driving) return true; steer(0, 0, 0); return false; }
+  steer(0, 0, clamp1(Math.sign(e) * Math.max(0.5, Math.abs(e) / 35)));
   return false;
 }
 function basePlace() {
@@ -692,7 +770,7 @@ async function loadScene(url) {
 }
 function playScene() {
   if (player.running) { player.stop(); return; }
-  speaker.wake(); stopMove(); centre(); setWalking(false);
+  speaker.wake(); stopMove(); centre(); setWalking(false); padSet(0, 0);
   $("#pin").checked && ($("#pin").checked = false, rebuild());
   reset(); placeRobot(...player.scene.start);
   keepFollow = $("#follow").checked; $("#follow").checked = false;
@@ -715,7 +793,8 @@ addEventListener("keydown", (e) => {
   if (k === "c") centre();
   else if (k === "r") { if (player && player.running) player.stop(); reset(); }
   else if (k === "enter" && player && player.listening && e.target.tagName !== "BUTTON") player.answer();
-  else if (["arrowleft", "arrowright", "arrowup", "arrowdown", "q", "e", "w", "s"].includes(k)) { held.add(k); e.preventDefault(); }
+  else if (k === "j") jump();
+  else if (["arrowleft", "arrowright", "arrowup", "arrowdown", "q", "e", "w", "a", "s", "d", "shift"].includes(k)) { held.add(k); e.preventDefault(); }
 });
 addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
 addEventListener("blur", () => held.clear());
@@ -725,10 +804,39 @@ function applyKeys(dt) {
   if (held.has("arrowright")) setPose("yaw", pose.yaw - r);
   if (held.has("arrowup")) setPose("pitch", pose.pitch - r);
   if (held.has("arrowdown")) setPose("pitch", pose.pitch + r);
-  if (held.has("q")) setPose("roll", pose.roll - r);
-  if (held.has("e")) setPose("roll", pose.roll + r);
-  if (held.has("w")) setPose("z", pose.z + m);
-  if (held.has("s")) setPose("z", pose.z - m);
+  // W A S D walk, Q E turn, Shift slow
+  const key = (p, n) => (held.has(p) ? 1 : 0) - (held.has(n) ? 1 : 0), slow = held.has("shift") ? 0.5 : 1;
+  const f = key("w", "s") * slow, l = key("a", "d") * slow, t = key("q", "e") * slow, any = f || l || t;
+  if (player && player.running) { keyDrive = false; return; }
+  if (any) { keyDrive = true; steer(f, l, t); drawPad(f, l); }
+  else if (keyDrive) { keyDrive = false; steer(pad.f, pad.l, pad.t); drawPad(pad.f, pad.l); }
+}
+let keyDrive = false;
+
+// ---------- steering pad ----------
+const pad = { f: 0, l: 0, t: 0 }, padEl = $("#pad"), knob = $("#knob"), turnEl = $("#turn");
+function drawPad(f, l) { const n = Math.max(1, Math.hypot(f, l)); knob.style.transform = `translate(${(-l / n) * 46}px, ${(-f / n) * 46}px)`; }
+function padSet(f, l, t = 0) { pad.f = f; pad.l = l; pad.t = t; turnEl.value = -t * 100; drawPad(f, l); if (!(player && player.running)) steer(f, l, t); }
+function padMove(e) {
+  const r = padEl.getBoundingClientRect(); let x = (e.clientX - r.left - r.width / 2) / 46, y = (e.clientY - r.top - r.height / 2) / 46;
+  const n = Math.hypot(x, y); if (n > 1) { x /= n; y /= n; } if (n < 0.12) x = y = 0;
+  padSet(-y, -x, pad.t);
+}
+padEl.addEventListener("pointerdown", (e) => { if (player && player.running) player.stop(); padEl.setPointerCapture(e.pointerId); padMove(e); });
+padEl.addEventListener("pointermove", (e) => { if (padEl.hasPointerCapture(e.pointerId)) padMove(e); });
+for (const n of ["pointerup", "pointercancel"]) padEl.addEventListener(n, () => padSet(0, 0, pad.t));
+turnEl.addEventListener("input", () => { if (player && player.running) player.stop(); padSet(pad.f, pad.l, Math.abs(turnEl.value) < 8 ? 0 : -turnEl.value / 100); });
+for (const n of ["pointerup", "pointercancel", "change"]) turnEl.addEventListener(n, () => padSet(pad.f, pad.l, 0));
+$("#jump").addEventListener("click", jump);
+$("#show-off").addEventListener("click", () => { if (tour) { tour = null; steer(0, 0, 0); } else { if (player && player.running) player.stop(); tour = { t0: simTime }; } });
+// a walk that uses everything, to see the joins
+const TOUR = [[2.2, 1, 0, 0], [2, 0.75, 0, 0.6], [1.8, 0, 0, 1], [1.8, 0, 1, 0], [1.8, 0.7, -0.7, 0], [1.6, -1, 0, 0], [1.6, 0, 0, -1], [1.2, 0, 0, 0], [1.8, 0.5, 0, 0], [1.5, 0, 0, 0]];
+let tour = null;
+function tourTick() {
+  if (!tour) return;
+  let t = simTime - tour.t0; if (t < 0) { tour = null; return; }
+  for (const [T, f, l, w] of TOUR) { if (t < T) { steer(f, l, w); drawPad(f, l); turnEl.value = -w * 100; $("#show-off").textContent = "Stop tour"; return; } t -= T; }
+  tour = null; padSet(0, 0, 0); $("#show-off").textContent = "Show me a tour";
 }
 
 // ---------- drawing ----------
@@ -740,7 +848,7 @@ function draw() {
     g.position.set(xp[3 * id] * 1000, xp[3 * id + 1] * 1000, xp[3 * id + 2] * 1000);
     g.quaternion.set(xq[4 * id + 1], xq[4 * id + 2], xq[4 * id + 3], xq[4 * id]);
   }
-  ghost.visible = $("#ghost").checked && !!cmdPose && !walking && !gaiting;
+  ghost.visible = $("#ghost").checked && !!cmdPose && !walking && !gaiting && !driving && !jumper;
   if (cmdPose) {
     ghost.position.set(cmdPose.x, cmdPose.y, built.zHome + cmdPose.z);   // in the base's frame
     ghost.rotation.set(cmdPose.roll * D2R, cmdPose.pitch * D2R, cmdPose.yaw * D2R, "ZYX");
@@ -801,6 +909,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   applyKeys(dt);
+  tourTick();
   updateVoice();
   advance(dt);
   requestAnimationFrame(frame);
@@ -835,9 +944,12 @@ async function main() {
     walker = new V2Walker(await (await fetch("policies/v2_walk_a.json")).json());
     console.log("V2 walker A loaded; network matches the PyTorch test vector to", walker.testError.toExponential(1));
   } catch (e) { console.warn("walker failed to load", e); $("#walk").disabled = true; }
+  // the page draws nothing until these are in
   const gaitJson = await (await fetch("policies/v3_gaits.json")).json();
   rebuild();
   gaits = new GaitWalker(gaitJson, geo, built.zHome);
+  uni = new UnifiedWalker(await (await fetch("policies/v3_walk.json")).json());
+  jumpPlan = await (await fetch("policies/v3_jump.json")).json();
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   try { await loadScene("scenes/video1.json"); } catch (e) { console.warn("scene failed to load", e); $("#scene-title").textContent = "The scene didn't load."; }
@@ -845,6 +957,6 @@ async function main() {
   resize();
   // ?film: the page waits to be stepped with stewy.advance(dt), for rendering a video
   if (!new URLSearchParams(location.search).has("film")) requestAnimationFrame(frame);
-  window.stewy = { lcd, setDisplay, get display() { return display; }, advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { lcd, setDisplay, get display() { return display; }, advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, get uni() { return uni; }, steer, jump, tourTick, get driving() { return driving; }, get jumping() { return !!jumper; }, get steps() { return lastGoals; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

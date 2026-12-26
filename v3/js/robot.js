@@ -159,7 +159,8 @@ const M = 0.001; // mm -> m
 //   16.3 mm above the plate's frame and 2.1 mm toward the front (CAD).
 export function buildModel(g, opts = {}) {
   const { p, servoPts, topPts, servoRots } = g;
-  const headMass = opts.headMass ?? 0.15;
+  const headMass = opts.headMass ?? 0.15, baseMass = opts.baseMass ?? 0.25;
+  const armature = opts.armature ?? 0.0062, friction = opts.friction ?? 0.03;   // of the servo version
   const zHome = homeHeight(g);
   const home = solveIK(g, { x: 0, y: 0, z: zHome, roll: 0, pitch: 0, yaw: 0 });
   const C = STS3215_CASE;
@@ -228,7 +229,7 @@ export function buildModel(g, opts = {}) {
   // free to move unless pinned: printed base, electronics and wiring ~0.25 kg (estimate; the
   // servos are their own bodies, 55 g each)
   if (!opts.pinned) xml.push(`      <freejoint name="base_free"/>
-      <inertial pos="0 0 0.006" mass="0.25" diaginertia="${vs(boxInertia(0.25, 0.10, 0.10, 0.06))}"/>`);
+      <inertial pos="0 0 0.006" mass="${f(baseMass)}" diaginertia="${vs(boxInertia(baseMass, 0.10, 0.10, 0.06))}"/>`);
   // TPU feet and boots touch only the floor (contype 2 against the floor's conaffinity 2)
   for (const c of contacts) if (c.radius) xml.push(`      <geom name="${c.part.replace("static-", "")}" type="sphere" size="${f(c.radius * M)}" pos="${vs(scale(c.center, M))}" contype="2" conaffinity="1" condim="3" friction="1.1 0.02 0.001" rgba="0 0 0 0"/>`);
   geom("base", "base_plate", "mesh", null, [0,0,0], COLORS.base, { mesh: meshes[0] });
@@ -259,7 +260,7 @@ export function buildModel(g, opts = {}) {
     const jname = `servo${i}_joint`;
     joints.push(jname);
     xml.push(`      <body name="arm${i}" pos="${vs(scale(sp, M))}" quat="${vs(qArm)}">
-        <joint name="${jname}" type="hinge" axis="1 0 0" range="${f(-lim - a0)} ${f(lim - a0)}" armature="0.0062" frictionloss="0.03" damping="0.002"/>`);
+        <joint name="${jname}" type="hinge" axis="1 0 0" range="${f(-lim - a0)} ${f(lim - a0)}" armature="${f(armature)}" frictionloss="${f(friction)}" damping="0.002"/>`);
     if (bootLocal[i]) xml.push(`        <geom name="boot${i}" type="mesh" mesh="boot${i}" contype="2" conaffinity="1" condim="3" friction="1.1 0.02 0.001" rgba="0 0 0 0" mass="0.002"/>`);
     // horn disc + printed arm (arm plane is the IK plane x = 0)
     geom(`arm${i}`, `horn${i}`, "cylinder", [9, 1.2], [0, 0, 0], COLORS.horn, { axis: "x" });
