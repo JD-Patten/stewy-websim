@@ -102,14 +102,26 @@
   <h2>Walk</h2>
   <div class="walkrow"><button id="walk">Walk</button>
     <select id="walk-dir" aria-label="Walking direction">
-      <option value="2,1" selected>35° left of the head · 31 mm/s</option>
-      <option value="2,0">40° right of the head · 27 mm/s</option>
-      <option value="0,1">60° right of the head · 30 mm/s</option>
-      <option value="0,0">70° left of the head · 32 mm/s</option>
-      <option value="1,1">140° left (backward) · 27 mm/s</option>
-      <option value="1,0">160° left (backward) · 28 mm/s</option>
+      <optgroup label="V3's own gaits">
+        <option value="fwd" selected>Forward</option>
+        <option value="back">Backward</option>
+        <option value="tl">Turn left</option>
+        <option value="tr">Turn right</option>
+        <option value="fl">120° left</option>
+        <option value="fr">120° right</option>
+        <option value="bl">60° left</option>
+        <option value="br">60° right</option>
+      </optgroup>
+      <optgroup label="V2's walker, borrowed">
+        <option value="2,1">35° left</option>
+        <option value="2,0">40° right</option>
+        <option value="0,1">60° right</option>
+        <option value="0,0">70° left</option>
+        <option value="1,1">140° left</option>
+        <option value="1,0">160° left</option>
+      </optgroup>
     </select></div>
-  <div class="note">Stewy V2's best walker (A: fast, steady, smooth; no IMU), run through V2's own IK. Its servo angles go straight to V3's servos, measured from home with the same up and down. The six directions are its 120° turns and mirror images; headings and speeds were measured on V3 over 4 s. Some drift into a turn. While walking, the head pose sliders and moves add to the walker's pose.</div>
+  <div class="note">V3's gaits copy when V2's arm tips push on the ground, then improve on it by search in this physics model. They use a clock and no sensors, and haven't been tried on a real robot. Head poses and moves add to the walk but slow it down a lot, because the head's motion is what moves the legs.</div>
 
   <h2>Face</h2>
   <label class="check"><input type="checkbox" id="liquid"> Liquid eyes: the eyes melt and slosh around the screen</label>

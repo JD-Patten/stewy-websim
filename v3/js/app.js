@@ -5,6 +5,7 @@ import { Servo, STS3215 } from "./servo.js";
 import { FaceScreen } from "./face.js";
 import { SelfCollision, PART_LABEL } from "./collision.js";
 import { V2Walker } from "./v2walk.js";
+import { GaitWalker } from "./gait.js";
 import { Speaker, Mic } from "./audio.js";
 import { ScenePlayer } from "./scene.js";
 import { buildSet } from "./set.js";
@@ -399,6 +400,8 @@ function loadCad() {
 function reset() {
   lastBase = null;
   if (walker) walker.reset();
+  yaws = [];
+  if (gaits) { gaits.reset(); gaiting = false; updateWalkButton(); }
   faceMotion.sum.fill(0); faceMotion.n = 0; faceMotion.acc = null;
   screen.face.reset();
   screen.face.setLiquid($("#liquid").checked);
@@ -435,7 +438,7 @@ function busTick() {
   const act = player && player.running ? player.offset : null;     // a scene holds the head too
   for (const k in pose) want[k] = pose[k] + (off[k] || 0) + (act ? act[k] : 0);
   // walking: the head pose (sliders + moves) is an offset on the walker's pose
-  if (walking) { walkOffset = want; return; }
+  if (walking || gaiting) { walkOffset = want; return; }
   // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
   // jump can't pass through a collision; stop at the first failure (refined by bisection)
   const from = cmdPose || { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
@@ -506,6 +509,9 @@ function physicsStep() {
   if (walking) {
     walkClock -= dt;
     if (walkClock <= 0) { walkTick(); walkClock += walker.dt; }
+  } else if (gaiting) {
+    walkClock -= dt;
+    if (walkClock <= 0) { gaitTick(); walkClock += gaits.dt; }
   }
   busClock -= dt;
   if (busClock <= 0) { busTick(); busClock += 1 / settings.rate; }
@@ -523,8 +529,7 @@ function walkTick() {
 function setWalking(on, dir = null) {
   if (!walker) return;
   walking = on;
-  $("#walk").classList.toggle("on", on);
-  $("#walk").textContent = on ? "Stop walking" : "Walk";
+  updateWalkButton();
   if (on) {
     stopMove();
     walker.reset();
@@ -535,36 +540,81 @@ function setWalking(on, dir = null) {
     setIk(true, "Walking: Stewy V2's walker A through V2's IK. The head pose and moves add to its pose; collision checks are paused.");
   } else { cmdPose = null; setIk(true, "Stopped walking"); }
 }
-$("#walk").addEventListener("click", () => setWalking(!walking));
-$("#walk-dir").addEventListener("change", () => { if (walking) { setWalking(false); setWalking(true); } });
+function startWalk() {
+  const v = $("#walk-dir").value;
+  if (GAIT_DIRS[v]) { if (walking) setWalking(false); setGait(...GAIT_DIRS[v]); }
+  else { if (gaiting) { gaits.reset(); gaiting = false; } if (walking) setWalking(false); setWalking(true); }
+  updateWalkButton();
+}
+$("#walk").addEventListener("click", () => {
+  if (player && player.running) player.stop();
+  if (walking) setWalking(false); else if (gaiting && gaits.want) { setGait(null); updateWalkButton(); } else startWalk();
+});
+$("#walk-dir").addEventListener("change", () => { if (walking || gaiting) startWalk(); });
 
-// ---------- driving to a place ----------
-// Turns "go that way" into something the current walker can do. A walker trained for V3 only
-// needs this one function changed. V2's walker knows six directions and can't turn, so this
-// picks the nearest and rethinks it at the start of each gait cycle.
-// [k, mirror, degrees left of the head], as measured on V3
-const HEADINGS = [[2, "1", 35], [2, "0", -40], [0, "1", -60], [0, "0", 70], [1, "1", 140], [1, "0", 160]];
-let heading = null;
-function drive(worldAngle) {
-  if (!walker) return;
-  if (worldAngle === null) { if (walking) setWalking(false); heading = null; return; }
-  if (walking && walker.phase > walker.dt / 2) return;
-  const front = basePlace().yaw + Math.PI;
-  const err = (h) => Math.abs(Math.atan2(Math.sin(front + h[2] * D2R - worldAngle), Math.cos(front + h[2] * D2R - worldAngle)));
-  const best = HEADINGS.reduce((a, h) => (err(h) < err(a) ? h : a));
-  if (heading && walking && err(heading) < err(best) + 15 * D2R) return;
-  heading = best;
-  if (walking) { walker.k = best[0]; walker.mirror = best[1] === "1"; } else setWalking(true, best);
+// ---------- V3's own gaits, and driving to a place ----------
+let gaits = null, gaiting = false;
+const GAIT_DIRS = { fwd: ["forward", 0, false], back: ["back", 0, false], fl: ["forward", 1, false], fr: ["forward", 2, false],
+  bl: ["back", 2, false], br: ["back", 1, false], tl: ["turn", 0, false], tr: ["turn", 0, true] };
+function setGait(name, k = 0, mirror = false) {
+  if (!gaits) return;
+  if (name && !gaiting) { if (walking) setWalking(false); stopMove(); gaiting = true; walkClock = 0; walkOffset = null; setIk(true, "Walking: V3's own gait. Head poses add to it as far as the legs allow."); }
+  gaits.set(name, k, mirror);
+}
+function gaitTick() {
+  const was = gaits.cur, goals = gaits.step(walkOffset);
+  if (was !== gaits.cur) yaws = [];
+  noteYaw(); if (yaws.length > 400) yaws.splice(0, 200);
+  lastGoals = goals.map((g, i) => (g - built.homeAngles[i]) * D2R);
+  lastGoals.forEach((g, i) => servos[i].command(g));
+  if (!gaits.active) { gaiting = false; cmdPose = walkOffset ? { ...walkOffset } : null; updateWalkButton(); }
+}
+function updateWalkButton() {
+  const on = walking || (gaiting && !!gaits.want);
+  $("#walk").classList.toggle("on", on); $("#walk").textContent = on ? "Stop walking" : "Walk";
+}
+// Go toward a direction in the world (rad): turn to face it, then walk forward. null stops.
+// Stewy sways as it steps, so steer by the heading averaged over the last full cycle.
+let yaws = [];
+function noteYaw() {
+  const y = basePlace().yaw, last = yaws.length ? yaws[yaws.length - 1] : y;
+  yaws.push(last + Math.atan2(Math.sin(y - last), Math.cos(y - last)));
+}
+function heading() {
+  const c = gaits.cur, n = c ? gaits.g[c.name].table.length : 0;
+  if (!gaiting || yaws.length < n || !n) return basePlace().yaw;
+  const avg = yaws.slice(-n).reduce((a, b) => a + b, 0) / n;
+  // while turning, the average is half a cycle behind
+  return c.name === "turn" ? avg + (c.mirror ? -1 : 1) * gaits.g.turn.speed * gaits.amp * D2R * (n / 2) * gaits.dt : avg;
+}
+const turnGap = (angle) => { const d = angle - heading() - Math.PI; return Math.atan2(Math.sin(d), Math.cos(d)) / D2R; };
+const cycles = () => (gaits.cur ? gaits.i / gaits.g[gaits.cur.name].table.length : 0);
+function drive(angle) {
+  if (angle === null) { setGait(null); return; }
+  const w = gaits.want && gaits.want.name;
+  if (w && gaits.cur && gaits.cur.name === w && cycles() < 1) return;      // finish a cycle before judging
+  if (w && (!gaits.cur || gaits.cur.name !== w)) return;                    // still changing gait
+  const e = turnGap(angle);
+  if (Math.abs(e) > (w === "turn" ? 9 : 16)) setGait("turn", 0, e < 0); else setGait("forward");
+}
+function face(angle) {                    // turn in place toward a direction; true once there
+  if (gaiting && !gaits.want) return false;
+  const e = turnGap(angle);
+  if (Math.abs(e) < (gaiting ? 9 : 12)) { if (!gaiting) return true; setGait(null); return false; }
+  // the short way round, unless already going and it is nearly behind
+  if (!(gaiting && gaits.want && gaits.want.name === "turn" && Math.abs(e) > 150)) setGait("turn", 0, e < 0);
+  return false;
 }
 function basePlace() {
   const b = 3 * baseId, q = 4 * baseId, [w, x, y, z] = data.xquat.slice(q, q + 4);
   return { x: data.xpos[b] * 1000, y: data.xpos[b + 1] * 1000, yaw: Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) };
 }
-// move the standing robot (after a reset)
-function placeRobot(x, y) {
-  for (const n of ["base_free", "head_free"]) {
+// move and turn (deg) the standing robot, after a reset
+function placeRobot(x, y, yaw = 0) {
+  for (const n of ["base_free", "head_free"]) {        // both sit on the z axis at home
     const a = model.jnt_qposadr[mujoco.mj_name2id(model, JOINT, n)];
-    if (a >= 0) { data.qpos[a] += x / 1000; data.qpos[a + 1] += y / 1000; }
+    data.qpos[a] += x / 1000; data.qpos[a + 1] += y / 1000;
+    data.qpos[a + 3] = Math.cos(yaw * D2R / 2); data.qpos[a + 6] = Math.sin(yaw * D2R / 2);
   }
   mujoco.mj_forward(model, data);
   lastBase = null;
@@ -597,14 +647,14 @@ function updateVoice() {
 
 // ---------- scenes ----------
 let player = null, set = null, keepFollow = true;
-const VIEWS = { desk: [[-430, -560, 250], [0, -170, 75]], jd: [[-600, 30, 400], [20, -130, 70]] };
+const VIEWS = { desk: [[-430, -400, 205], [85, -250, 95]], jd: [[-620, 30, 420], [60, -170, 60]] };
 function setView(name) { const [p, t] = VIEWS[name]; camera.position.set(...p); controls.target.set(...t); }
 async function loadScene(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   const sc = await r.json();
   await speaker.load(Object.fromEntries(Object.entries(sc.lines).map(([k, l]) => [k, l.file])));
-  player = new ScenePlayer(sc, { base: basePlace, headHeight: 160, drive, speaker, mic, face: screen.face, now: () => simTime, rate: () => settings.slow });
+  player = new ScenePlayer(sc, { base: basePlace, headHeight: 160, drive, face, speaker, mic, screen: screen.face, now: () => simTime, rate: () => settings.slow });
   set = buildSet(sc); set.visible = false; scene.add(set);
   $("#scene-title").textContent = sc.title;
   $("#steps").innerHTML = "";
@@ -672,7 +722,7 @@ function draw() {
     g.position.set(xp[3 * id] * 1000, xp[3 * id + 1] * 1000, xp[3 * id + 2] * 1000);
     g.quaternion.set(xq[4 * id + 1], xq[4 * id + 2], xq[4 * id + 3], xq[4 * id]);
   }
-  ghost.visible = $("#ghost").checked && !!cmdPose && !walking;
+  ghost.visible = $("#ghost").checked && !!cmdPose && !walking && !gaiting;
   if (cmdPose) {
     ghost.position.set(cmdPose.x, cmdPose.y, built.zHome + cmdPose.z);   // in the base's frame
     ghost.rotation.set(cmdPose.roll * D2R, cmdPose.pitch * D2R, cmdPose.yaw * D2R, "ZYX");
@@ -766,7 +816,9 @@ async function main() {
     walker = new V2Walker(await (await fetch("policies/v2_walk_a.json")).json());
     console.log("V2 walker A loaded; network matches the PyTorch test vector to", walker.testError.toExponential(1));
   } catch (e) { console.warn("walker failed to load", e); $("#walk").disabled = true; }
+  const gaitJson = await (await fetch("policies/v3_gaits.json")).json();
   rebuild();
+  gaits = new GaitWalker(gaitJson, geo, built.zHome);
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   try { await loadScene("scenes/video1.json"); } catch (e) { console.warn("scene failed to load", e); $("#scene-title").textContent = "The scene didn't load."; }
@@ -774,6 +826,6 @@ async function main() {
   resize();
   // ?film: the page waits to be stepped with stewy.advance(dt), for rendering a video
   if (!new URLSearchParams(location.search).has("film")) requestAnimationFrame(frame);
-  window.stewy = { advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get heading() { return heading; }, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

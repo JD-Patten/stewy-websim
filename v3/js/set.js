@@ -44,11 +44,11 @@ export function buildSet(sc) {
   const basis = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0));
   scr.applyMatrix4(basis); scr.position.set(-11.6, 0, 0); mon.add(scr);
   // keyboard and mouse in front of JD
-  const kb = new THREE.Group(); kb.position.set(-150, my, 0); g.add(kb);
+  const [kx, ky] = sc.places.keyboard, kb = new THREE.Group(); kb.position.set(kx, ky, 0); g.add(kb);
   box(108, 300, 18, mat(0x141517), 0, 0, 10, kb);
   const cap = mat(0x2a2d33), esc = mat(0xa12767);
   for (let a = 0; a < 5; a++) for (let b = 0; b < 14; b++) box(16, 17, 7, a === 0 && b === 0 ? esc : cap, 40 - a * 20, 136 - b * 21, 22, kb);
   const mouse = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), mat(0x1d1e22)); mouse.scale.set(52, 30, 24);
-  mouse.position.set(-150, my - 215, 6); mouse.castShadow = true; g.add(mouse);
+  mouse.position.set(kx, ky - 205, 6); mouse.castShadow = true; g.add(mouse);
   return g;
 }
