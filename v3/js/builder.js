@@ -120,7 +120,7 @@ export function makeBuilder(app) {
   function about() {
     const name = el("input", { type: "text", value: a.name, ariaLabel: "Name", maxLength: 60 }); name.onchange = () => { mark(); a.name = name.value; changed(); };
     box.append(el("h3", {}, "Animation"), el("div", { className: "row2" }, el("label", {}, "Name"), name),
-      pick("Walk", [["smooth", "Smooth (new)"], ["current", "Current"]], a.walk, (v) => { a.walk = v; }),
+      pick("Walk", [["fast", "Fast (new)"], ["current", "Current"], ["smooth", "Smooth (slower)"]], a.walk, (v) => { a.walk = v; }),
       pick("Show desk", [["yes", "Yes"], ["no", "No"]], a.desk ? "yes" : "no", (v) => { a.desk = v === "yes"; }));
     const file = el("input", { type: "file", accept: ".json", hidden: true }); file.onchange = async () => { try { const d = JSON.parse(await file.files[0].text()); if (d.format !== "stewy-anim" || !Array.isArray(d.blocks)) throw 0; load(d); } catch (e) { say("That file isn't a Stewy animation."); } };
     const paste = btn("Copy as text", async () => { try { await navigator.clipboard.writeText(JSON.stringify(a)); say("Copied. Paste it into a file ending in .anim.json to keep it."); } catch (e) { say("The browser wouldn't copy it."); } });

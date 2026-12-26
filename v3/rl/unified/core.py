@@ -10,7 +10,7 @@ if not os.path.exists(SO): compile_()
 if not os.path.exists(HERE+'/build_v3.xml'): MD.build(HERE+'/build_v3.xml')
 L=ctypes.CDLL(SO); D=ctypes.POINTER(ctypes.c_double); I=ctypes.POINTER(ctypes.c_int); NL,NC=32,10
 _p=np.fromfile(HERE+'/build_v3.xml.pairs',np.int32); assert L.init((HERE+'/build_v3.xml').encode(),_p.ctypes.data_as(I),len(_p)//2)==0
-L.setdt.argtypes=[ctypes.c_double]
+L.setdt.argtypes=[ctypes.c_double]; L.setpd.argtypes=[ctypes.c_double]*2
 L.batch.argtypes=[D,I,I,ctypes.c_int,ctypes.c_double,D,D,ctypes.c_int]
 def cond(fr=1.,base=0.,head=0.,ts=1.91,w0=5.45,arm=.0062,fl=.03,chk=0,ist=2.5,delay=0): return np.array([fr,base,head,ts,w0,arm,fl,chk,ist,delay],float)
 def run(goals,conds,dt=.02,nt=2):

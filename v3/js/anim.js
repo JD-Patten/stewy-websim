@@ -4,7 +4,7 @@
 // second, plus a list of events (eyes, voice lines, waits). The page plays exactly that list, and robotFile() writes
 // the same list for the robot, so there is one source of truth. No page or physics code in here.
 //
-//   { format: "stewy-anim", v: 1, name, walk: "current" | "smooth", start: [x, y, deg], desk: bool, blocks: [...] }
+//   { format: "stewy-anim", v: 1, name, walk: "fast" | "current" | "smooth", start: [x, y, deg], desk: bool, blocks: [...] }
 //   lane "walk":  { t, dur, f, l, turn }  steering -1..1, or { t, dur, points: [[t, f, l, turn], ...] } when recorded
 //   lane "head":  { t, dur, pose: {x, y, z, roll, pitch, yaw} }  gets there in dur and stays, or { t, dur, points: [[t, x..yaw], ...] }
 //   lane "move":  { t, dur, name, size }  one of MOVES, added on top of the head pose
@@ -77,7 +77,7 @@ export function steerTrack(a) {
 export const blockEnd = (b, lines = {}) => b.t + (b.lane === "say" ? (lines[b.line] || 1) : b.lane === "wait" ? 0 : b.dur || 0);
 export const length = (a, lines) => a.blocks.reduce((m, b) => Math.max(m, blockEnd(b, lines)), 0);
 
-// robot: { walks: {current, smooth} (json), angles(pose) -> six deg from home or null if out of reach,
+// robot: { walks: {current, fast, smooth} (json), angles(pose) -> six deg from home or null if out of reach,
 //          clear(pose) -> "" or what would touch }     lines: {id: seconds}
 // -> { n, frames: Float32Array(n * 6) deg, events: [{t, ...}], dur, problems: [{t, bad, text}] }
 export function bake(a, robot, lines = {}) {

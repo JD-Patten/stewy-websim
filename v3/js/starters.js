@@ -1,5 +1,5 @@
 // Ready-made animations to start from. The demo scene is a file of its own: scenes/demo.anim.json
-const A = (name, blocks, more = {}) => ({ format: "stewy-anim", v: 1, name, walk: "smooth", start: [0, 0, 0], desk: false, ...more, blocks: blocks.map((b, i) => ({ id: i + 1, ...b })) });
+const A = (name, blocks, more = {}) => ({ format: "stewy-anim", v: 1, name, walk: "fast", start: [0, 0, 0], desk: false, ...more, blocks: blocks.map((b, i) => ({ id: i + 1, ...b })) });
 const pose = (t, dur, p) => ({ lane: "head", t, dur, pose: { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0, ...p } });
 export const STARTERS = {
   Blank: A("New animation", []),

@@ -10,7 +10,7 @@ import { bake, robotLines, MAX_SPEED, crc32 } from "../js/anim.js";
 import { STARTERS } from "../js/starters.js";
 const at = (f) => path.join(path.dirname(fileURLToPath(import.meta.url)), "..", f), json = (f) => JSON.parse(fs.readFileSync(at(f)));
 const col = json("models/collision.json"), geo = makeGeometry(SKELETON), built = buildModel(geo, { headMass: 0.15, contacts: col.contacts, pinned: false });
-const robot = animRobot({ geo, built, collider: new SelfCollision(geo, built.zHome, col), walks: { current: json("policies/v3_walk.json"), smooth: json("policies/v3_walk_smooth.json") } });
+const robot = animRobot({ geo, built, collider: new SelfCollision(geo, built.zHome, col), walks: { current: json("policies/v3_walk.json"), smooth: json("policies/v3_walk_smooth.json"), fast: json("policies/v3_walk_fast.json") } });
 let bad = 0; const ok = (v, what) => { console.log(v ? "PASS" : "FAIL", what); bad += !v; };
 ok(crc32("123456789") === 0xcbf43926, "checksum matches the standard");
 const lines = { hey: 2.0, ask: 3.7, got: 1.5, bye: 1.5, losing: 1.4, print: 3.3 };

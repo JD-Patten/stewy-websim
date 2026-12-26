@@ -979,7 +979,7 @@ async function main() {
   const gaitJson = await (await fetch("policies/v3_gaits.json")).json();
   rebuild();
   gaits = new GaitWalker(gaitJson, geo, built.zHome);
-  walks.current = await (await fetch("policies/v3_walk.json")).json(); walks.smooth = await (await fetch("policies/v3_walk_smooth.json")).json();
+  walks.current = await (await fetch("policies/v3_walk.json")).json(); walks.smooth = await (await fetch("policies/v3_walk_smooth.json")).json(); walks.fast = await (await fetch("policies/v3_walk_fast.json")).json();
   uni = new UnifiedWalker(walks.current);
   jumpPlan = await (await fetch("policies/v3_jump.json")).json();
   say("Loading the model…");

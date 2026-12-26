@@ -10,6 +10,7 @@
 #define NC 10
 static mjModel*M0;static int qa[6],va[6],bid,hid,rid[6],aid[6];static int(*PR)[2];static int NP;static double ha[6][3],hh[6][3];
 static void mtv(const double*R,const double*v,double*o){for(int i=0;i<3;i++)o[i]=R[i]*v[0]+R[3+i]*v[1]+R[6+i]*v[2];}
+static double KP=1/(20*2*M_PI/4096),KD=.08;void setpd(double a,double b){KP=a;KD=b;}
 void setdt(double h){M0->opt.timestep=h;}
 int init(const char*xml,const int*pairs,int np){char e[600];M0=mj_loadXML(xml,0,e,600);if(!M0){printf("%s\n",e);return 1;}
  for(int i=0;i<6;i++){char n[24];sprintf(n,"servo%d_joint",i);int j=mj_name2id(M0,mjOBJ_JOINT,n);qa[i]=M0->jnt_qposadr[j];va[i]=M0->jnt_dofadr[j];
@@ -27,10 +28,10 @@ static void roll(const double*goal,int n,double dtg,const double*c,double*L){
  s=(m->body_mass[hid]+c[2])/m->body_mass[hid];m->body_mass[hid]*=s;for(int k=0;k<3;k++)m->body_inertia[3*hid+k]*=s;
  for(int i=0;i<6;i++){m->dof_armature[va[i]]=c[5];m->dof_frictionloss[va[i]]=c[6];}
  mj_setConst(m,d);mj_resetData(m,d);mj_forward(m,d);
- const double ST=2*M_PI/4096,kp=1/(20*ST),ts=c[3],w0=c[4],dt=m->opt.timestep,IV=c[8]*7.4;int sub=(int)(dtg/dt+.5),chk=(int)c[7],dl=(int)c[9];double lt[12]={0};
+ const double ST=2*M_PI/4096,kp=KP,ts=c[3],w0=c[4],dt=m->opt.timestep,IV=c[8]*7.4;int sub=(int)(dtg/dt+.5),chk=(int)c[7],dl=(int)c[9];double lt[12]={0};
  memset(L,0,sizeof(double)*NL*n);
  for(int k=0;k<n;k++){double*o=L+NL*k,g[6];int kk=k-dl<0?0:k-dl;for(int i=0;i<6;i++)g[i]=round(goal[6*kk+i]/ST)*ST;double sa=0,sh=0;
-  for(int q=0;q<sub;q++){for(int i=0;i<6;i++){double w=d->qvel[va[i]],e=g[i]-round(d->qpos[qa[i]]/ST)*ST;double du=fabs(e)<=ST*1.0001?0:kp*e-.08*w;du=du>1?1:du<-1?-1:du;
+  for(int q=0;q<sub;q++){for(int i=0;i<6;i++){double w=d->qvel[va[i]],e=g[i]-round(d->qpos[qa[i]]/ST)*ST;double du=fabs(e)<=ST*1.0001?0:kp*e-KD*w;du=du>1?1:du<-1?-1:du;
     double t=ts*(du-w/w0);t=t>ts?ts:t<-ts?-ts:t;d->ctrl[i]=t;double r=t/ts,p=du*r*IV;o[9]+=(p>0?p:0)*dt;o[10]+=r*r*IV*dt;o[13]+=r*r/(6*sub);if(fabs(r)>o[12])o[12]=fabs(r);}
    mj_step(m,d);const double*a=d->qacc,*h=d->qacc+va[0]; // base free joint is the first dof
    sa+=a[0]*a[0]+a[1]*a[1]+a[2]*a[2];int hd=m->body_dofadr[hid];h=d->qacc+hd;sh+=h[0]*h[0]+h[1]*h[1]+h[2]*h[2];
