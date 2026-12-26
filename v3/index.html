@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stewy V3 Sim</title>
-<meta name="claude:search" content="A 3D physics simulator of Stewy V3, a small six-motor walking desk robot. Steer him with a pad or the W A S D keys, mix walking and turning, watch a tour, make him jump with different motor gearings and weights, pose his head, change his face and play a scripted scene.">
+<meta name="claude:search" content="A 3D physics simulator of Stewy V3, a small six-motor walking desk robot. Steer him with a pad or the W A S D keys, mix walking and turning, watch a tour, make him jump with different motor gearings and weights, pose his head, change his face, play a scripted scene, and build his animations on a timeline.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
@@ -19,7 +19,27 @@
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: var(--off-white); color: var(--ink); font: 14px/1.4 var(--body); }
   body { display: flex; overflow: hidden; }
-  #view { flex: 1; position: relative; min-width: 0; }
+  #stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #view { flex: 1; position: relative; min-width: 0; min-height: 0; }
+  #dock { flex: none; height: 296px; display: flex; flex-direction: column; border-top: 1px solid var(--edge); background: var(--panel); }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 8px 12px; }
+  .tools .gap { flex: 1; } .tools .check { margin: 0; font-size: 12px; } .tools select { flex: none; } #tl-play { min-width: 84px; } #tl-time { font: 12px var(--mono); min-width: 96px; }
+  .tlbody { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--track); }
+  #lanenames { flex: none; width: 104px; border-right: 1px solid var(--track); } #lanenames > span { display: block; height: 20px; }
+  .lanename { display: flex; justify-content: space-between; align-items: center; width: 100%; height: 33px; border: 0; border-top: 1px solid var(--track); border-radius: 0; background: none; padding: 0 8px; font-size: 12px; } .lanename:hover { background: var(--lime); } .lanename b { font-size: 16px; }
+  #tl { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; position: relative; }
+  #ruler { position: relative; height: 20px; cursor: ew-resize; touch-action: none; } #ruler span { position: absolute; font: 11px var(--mono); color: var(--ink-soft); padding-left: 3px; border-left: 1px solid var(--edge); height: 20px; }
+  #ruler em { position: absolute; bottom: 0; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: #d99a00; } #ruler em.bad { background: var(--magenta); }
+  #lanes { position: relative; touch-action: pan-x; } .lane { position: relative; height: 33px; border-top: 1px solid var(--track); }
+  .blk { position: absolute; top: 4px; height: 24px; border-radius: 6px; padding: 0 7px; font-size: 12px; line-height: 24px; color: #fff; background: var(--dark-blue); cursor: grab; touch-action: none; overflow: hidden; white-space: nowrap; user-select: none; }
+  #lane-head .blk { background: var(--magenta); } #lane-move .blk { background: #c9608b; color: #2b0817; } #lane-face .blk { background: var(--lime); color: var(--ink); } #lane-say .blk { background: var(--light-blue); color: var(--ink); } #lane-wait .blk { background: #fff; color: var(--ink); border: 2px solid var(--ink); padding: 0; line-height: 20px; width: 14px; } #lane-wait .blk span { visibility: hidden; }
+  .blk.sel { outline: 2px solid var(--ink); outline-offset: 1px; z-index: 2; } .grip { position: absolute; right: 0; top: 0; bottom: 0; width: 9px; cursor: ew-resize; background: rgba(0,0,0,.18); }
+  #playhead { position: absolute; top: -20px; bottom: 0; width: 2px; background: var(--ink); z-index: 3; pointer-events: none; }
+  #inspect { flex: none; width: 300px; overflow-y: auto; border-left: 1px solid var(--track); padding: 6px 12px 14px; }
+  #inspect h3 { font: 600 13px var(--display); margin: 8px 0 4px; } #inspect .note { margin: 6px 0; } #inspect .row { grid-template-columns: 74px 1fr 52px; }
+  .row2 { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; margin: 5px 0; font-size: 12px; color: var(--ink-soft); } .row2 input, #inspect select { font: 13px var(--body); color: var(--ink); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 6px; width: 100%; min-width: 0; background: #fff; }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .probs { list-style: none; margin: 0; padding: 0; font-size: 12px; } .probs li { padding: 3px 0; } .probs button { font: 11px var(--mono); padding: 1px 5px; } .probs .bad { color: var(--magenta); } .probs .good { color: var(--good); }
+  #robotbox button { margin: 4px 6px 0 0; } #robotbox pre { font: 11px var(--mono); white-space: pre-wrap; margin: 6px 0 0; } button.stop { display: block; width: 100%; background: var(--magenta); color: #fff; font-size: 15px; padding: 12px; }
   #view canvas { display: block; width: 100%; height: 100%; touch-action: none; }
   #panel { width: 340px; flex: none; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--edge); padding: 14px 16px 24px; }
   h1 { font: 600 20px var(--display); margin: 0 0 2px; letter-spacing: .5px; }
@@ -76,23 +96,47 @@
   #hud { position: absolute; left: 12px; top: 10px; font: 12px var(--mono); color: var(--ink-soft); pointer-events: none; }
   @media (max-width: 760px) {
     body { flex-direction: column; }
-    #view { flex: none; height: 52vh; }
+    #stage { flex: none; height: 52vh; } #stage:has(#dock:not([hidden])) { height: 78vh; } #dock { height: 58%; } .tlbody { flex-wrap: wrap; overflow-y: auto; } #tl { flex-basis: calc(100% - 110px); } #inspect { width: 100%; border-left: 0; border-top: 1px solid var(--track); }
     #panel { width: auto; flex: 1; border-left: 0; border-top: 1px solid var(--edge); padding: 12px 16px 24px; }
   }
 </style>
 </head>
 <body>
+<div id="stage">
 <div id="view"><div id="hud"></div><div id="overlay">Loading Stewy V3…</div></div>
+<section id="dock" hidden aria-label="Animation builder">
+  <div class="tools">
+    <button id="tl-play">Play</button><button id="tl-start" class="small">To start</button><span id="tl-time"></span>
+    <button id="tl-rec" class="small">Record driving</button>
+    <label class="check"><input type="checkbox" id="tl-waits"> Stop at waits</label>
+    <span class="gap"></span>
+    <select id="tl-new" aria-label="Start from"><option value="">Start from…</option></select>
+    <button id="tl-undo" class="small">Undo</button><button id="tl-redo" class="small">Redo</button>
+    <button id="tl-out" class="small" aria-label="Zoom out">−</button><button id="tl-in" class="small" aria-label="Zoom in">+</button>
+    <button id="tl-close" class="small">Close</button>
+  </div>
+  <div class="tlbody">
+    <div id="lanenames"><span></span></div>
+    <div id="tl"><div id="ruler"></div><div id="lanes"><div id="playhead"></div></div></div>
+    <div id="inspect"></div>
+  </div>
+</section>
+</div>
 <aside id="panel">
   <h1>Stewy V3</h1>
   <div class="sub">Six STS3215 servos (7.4 V) moving the head. MuJoCo physics in the browser.</div>
+
+  <h2>Animation builder</h2>
+  <button id="build" disabled>Open the builder</button>
+  <div class="note">Make him walk, look, speak and react on a timeline, then play it here or on the real robot.</div>
 
   <h2>Walk</h2>
   <div class="drive">
     <div id="pad" role="application" aria-label="Steering pad: drag to walk"><i id="knob"></i><span class="n">Forward</span><span class="s">Back</span></div>
     <div class="side">
       <label for="turn">Turn</label><input type="range" id="turn" min="-100" max="100" value="0" aria-label="Turn left or right">
-      <div class="walkrow"><button id="show-off">Show me a tour</button></div>
+      <div class="walkrow"><select id="style" aria-label="Walk style"><option value="current">Current walk</option><option value="smooth">Smooth walk (new)</option></select></div>
+      <div class="walkrow" style="margin-top:6px"><button id="show-off">Show me a tour</button></div>
       <label class="check"><input type="checkbox" id="hold" checked> Hold heading with the IMU</label>
     </div>
   </div>

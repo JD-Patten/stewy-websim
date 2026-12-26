@@ -12,6 +12,9 @@ import { Jumper } from "./jump.js";
 import { Speaker, Mic } from "./audio.js";
 import { ScenePlayer } from "./scene.js";
 import { buildSet } from "./set.js";
+import { MOVES } from "./anim.js";
+import { animRobot } from "./animrobot.js";
+import { makeBuilder } from "./builder.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = Math.PI / 180;
@@ -46,20 +49,7 @@ function centre() { for (const k in pose) setPose(k, 0); }
 $("#center").onclick = centre;
 
 // ---------- moves: offsets added on top of the slider pose ----------
-// each is f(t) -> partial pose; `dur` seconds, or loop until pressed again
-const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
-const env = (t, dur, fade = 0.25) => Math.min(ease(t / fade), ease((dur - t) / fade));
-const MOVES = {
-  Nod:        { dur: 1.8, f: (t) => ({ pitch: 14 * Math.sin(2 * Math.PI * t / 0.6) * env(t, 1.8) }) },
-  Shake:      { dur: 1.8, f: (t) => ({ yaw: 25 * Math.sin(2 * Math.PI * t / 0.6) * env(t, 1.8) }) },
-  Tilt:       { dur: 2.0, f: (t) => ({ roll: 18 * env(t, 2.0, 0.4), z: 6 * env(t, 2.0, 0.4) }) },
-  "Look around": { dur: 4.0, f: (t) => { const a = 2 * Math.PI * t / 2, e = env(t, 4.0, 0.5); return { pitch: 12 * Math.sin(a) * e, roll: 12 * Math.cos(a) * e - 12 * e * (1 - Math.min(1, t / 0.5)) }; } },
-  Surprise:   { dur: 1.4, f: (t) => { const up = t < 0.12 ? ease(t / 0.12) : 1 - ease((t - 0.5) / 0.9); return { z: 28 * up, pitch: -10 * up }; } },
-  Breathe:    { loop: true, f: (t) => ({ z: 6 * Math.sin(2 * Math.PI * t / 3.5), pitch: 2 * Math.sin(2 * Math.PI * t / 3.5 + 1) }) },
-  Dance:      { loop: true, f: (t) => { const b = 2 * Math.PI * t / 0.5; return { z: 10 * Math.abs(Math.sin(b / 2)), roll: 10 * Math.sin(b / 2), yaw: 15 * Math.sin(b / 4), x: 8 * Math.sin(b / 2) }; } },
-  Circle:     { loop: true, f: (t) => { const a = 2 * Math.PI * t / 1.6; return { x: 20 * Math.cos(a), y: 20 * Math.sin(a) }; } },
-  "Fast shake": { dur: 1.2, f: (t) => ({ yaw: 20 * Math.sin(2 * Math.PI * t / 0.25) * env(t, 1.2, 0.15) }) },
-};
+// the moves themselves are in anim.js, shared with the animation builder
 let move = null; // {name, t0}
 const moveBtns = {};
 for (const name of Object.keys(MOVES)) {
@@ -462,9 +452,10 @@ function explain(r) {
 // approached as far as it safely can be (a search along the way from the last safe pose).
 function busTick() {
   const off = moveOffset();
+  if (preview) { for (const k in pose) pose0[k] = preview[k]; } else for (const k in pose) pose0[k] = pose[k];
   const want = {};
   const act = player && player.running ? player.offset : null;     // a scene holds the head too
-  for (const k in pose) want[k] = pose[k] + (off[k] || 0) + (act ? act[k] : 0);
+  for (const k in pose) want[k] = pose0[k] + (off[k] || 0) + (act ? act[k] : 0);
   // walking: the head pose (sliders + moves) is an offset on the walker's pose
   if (walking || gaiting || driving || jumper) { walkOffset = want; return; }
   // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
@@ -534,6 +525,7 @@ function physicsStep() {
   faceMotion.n++;
   simTime += dt;
   if (player) player.tick(dt);
+  if (clip) { walkClock -= dt; if (walkClock <= 0) { clipTick(); walkClock += 0.005; } return; }     // an animation has the motors to itself
   if (jumper) {
     walkClock -= dt;
     if (walkClock <= 0) { jumpTick(); walkClock += 0.005; }
@@ -561,7 +553,7 @@ function walkTick() {
   lastGoals = goals;
 }
 function setWalking(on, dir = null) {
-  if (!walker) return;
+  if (!walker || (on && clip)) return;
   walking = on;
   updateWalkButton();
   if (on) {
@@ -592,7 +584,7 @@ let gaits = null, gaiting = false;
 const GAIT_DIRS = { fwd: ["forward", 0, false], back: ["back", 0, false], fl: ["forward", 1, false], fr: ["forward", 2, false],
   bl: ["back", 2, false], br: ["back", 1, false], tl: ["turn", 0, false], tr: ["turn", 0, true] };
 function setGait(name, k = 0, mirror = false) {
-  if (!gaits) return;
+  if (!gaits || clip) return;
   if (name && !gaiting) { endDrive(); if (walking) setWalking(false); stopMove(); gaiting = true; walkClock = 0; walkOffset = null; setIk(true, "Playing one of the earlier, separate gaits."); }
   gaits.set(name, k, mirror);
 }
@@ -617,9 +609,9 @@ function headServo(o) {
   return [0, 0, 0, 0, 0, 0];
 }
 function endDrive() { if (driving) { driving = false; uni.reset(); steerYaw = null; } }
-let steerNow = [0, 0, 0], off = [], lean = 0, ask = 0;
+let sent = [0, 0, 0], steerNow = [0, 0, 0], off = [], lean = 0, ask = 0;
 function steer(f, l, t) {
-  if (!uni) return;
+  if (!uni || clip) return;
   steerNow = [f, l, t];
   if (!driving) {
     if (!f && !l && !t) return;
@@ -631,7 +623,7 @@ function steer(f, l, t) {
     setIk(true, "Walking: one pattern for every direction. A held head pose is added at up to half strength.");
     updateWalkButton();
   }
-  uni.steer(f, l, t);
+  uni.steer(f, l, t); sent = [f, l, t];
 }
 function driveTick() {
   noteYaw(); if (yaws.length > 1200) yaws.splice(0, 600);
@@ -646,7 +638,7 @@ function driveTick() {
     off.push(steerYaw - y); if (off.length > 600) off.splice(0, 300);
     const w = off.slice(-Math.round(uni.stride / uni.dt)), e = w.reduce((s, b) => s + b, 0) / w.length;
     lean = Math.max(-0.35, Math.min(0.35, lean + 0.5 * e * uni.dt));
-    uni.steer(steerNow[0], steerNow[1], steerNow[2] + Math.max(-0.5, Math.min(0.5, 1.1 * e + lean)));
+    sent = [steerNow[0], steerNow[1], steerNow[2] + Math.max(-0.5, Math.min(0.5, 1.1 * e + lean))]; uni.steer(...sent);
   } else { steerYaw = null; ask = 0; uni.steer(...steerNow); }
   // ease the held head pose in and out, so a look never jolts the legs
   const want = walkOffset || offNow, k = 1 - Math.exp(-uni.dt / 0.15), amt = 1 - 0.5 * Math.min(1, uni.effort * 2);
@@ -658,7 +650,7 @@ function driveTick() {
 }
 function jump() {
   if (jumper || !jumpPlan) return;
-  if (player && player.running) return;
+  if (clip || (player && player.running)) return;
   stopMove(); centre(); if (walking) setWalking(false); if (gaiting) { gaits.reset(); gaiting = false; } endDrive(); steerNow = [0, 0, 0];
   jumper = new Jumper(jumpPlan[version], lastGoals); walkClock = 0; jumpLog = { base: 0, best: 0, air: 0, now: 0 };
 }
@@ -770,7 +762,7 @@ async function loadScene(url) {
 }
 function playScene() {
   if (player.running) { player.stop(); return; }
-  speaker.wake(); stopMove(); centre(); setWalking(false); padSet(0, 0);
+  stopClip(); preview = null; speaker.wake(); stopMove(); centre(); setWalking(false); padSet(0, 0);
   $("#pin").checked && ($("#pin").checked = false, rebuild());
   reset(); placeRobot(...player.scene.start);
   keepFollow = $("#follow").checked; $("#follow").checked = false;
@@ -785,13 +777,49 @@ $("#answer").addEventListener("click", () => player.answer());
 $("#view-desk").addEventListener("click", () => setView("desk"));
 $("#view-jd").addEventListener("click", () => setView("jd"));
 
+// ---------- playing a built animation: exactly the motor targets the robot would get ----------
+let clip = null, preview = null, builder = null; const pose0 = { ...pose };
+function halt() {                         // everything that moves him, off
+  if (player && player.running) player.stop();
+  if (tour) { tour = null; $("#show-off").textContent = "Show me a tour"; }
+  stopMove(); centre(); if (walking) setWalking(false); if (gaiting) { gaits.reset(); gaiting = false; updateWalkButton(); }
+  padSet(0, 0); endDrive(); steerNow = [0, 0, 0]; jumper = null; speaker.stop(); screen.face.setMood("neutral"); screen.face.setGaze(null); screen.face.voice = 0;
+}
+function playClip(b, o) {
+  speaker.wake(); stopClip(); halt(); preview = null;
+  if ($("#pin").checked) { $("#pin").checked = false; rebuild(); }
+  reset(); placeRobot(...(o.start || [0, 0, 0])); $("#set").checked = !!o.desk; showSet(); if (o.desk) { $("#follow").checked = false; setView("desk"); }
+  clip = { b, o, i: Math.min(b.n - 1, Math.round((o.from || 0) / 0.005)), e: 0, held: 0 }; walkClock = 0;
+  while (clip.e < b.events.length && b.events[clip.e].t < clip.i * 0.005 - 1e-6) { const v = b.events[clip.e++]; if (v.mood) look(v); }
+  setIk(true, "Playing an animation: the same motor targets the robot would get.");
+}
+function look(v) { screen.face.setMood(v ? v.mood : "neutral"); screen.face.setGaze(v && (v.gx || v.gy) ? { x: v.gx, y: v.gy } : null); }
+function stopClip() { if (!clip) return; const o = clip.o; clip = null; cmdPose = { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 }; speaker.stop(); screen.face.voice = 0; look(null); setIk(true, "Standing"); if (o.onEnd) o.onEnd(); }
+function clipTick() {
+  const c = clip, t = c.i * 0.005; screen.face.voice = speaker.level(simTime);
+  if (c.held) { if (c.held !== true && simTime > c.held) c.held = 0; else return; }
+  while (c.e < c.b.events.length && c.b.events[c.e].t <= t + 1e-6) {
+    const v = c.b.events[c.e++];
+    if (v.mood) look(v);
+    else if (v.say) speaker.say(v.say, simTime, settings.slow);
+    else if (v.wait) { c.held = c.o.waits ? true : simTime + 1.5; if (c.o.waits) c.o.onWait(); return; }
+  }
+  if (c.i >= c.b.n) { stopClip(); return; }
+  lastGoals = Array.from(c.b.frames.subarray(c.i * 6, c.i * 6 + 6), (v) => v * D2R); lastGoals.forEach((v, i) => servos[i].command(v));
+  if (c.i % 10 === 0) c.o.onTick(t);
+  c.i++;
+}
+const walks = {};
+function setWalkStyle(n) { halt(); uni = new UnifiedWalker(walks[n]); $("#style").value = n; }
+$("#style").addEventListener("change", (e) => { stopClip(); setWalkStyle(e.target.value); });
+
 // ---------- keys ----------
 const held = new Set();
 addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   const k = e.key.toLowerCase();
   if (k === "c") centre();
-  else if (k === "r") { if (player && player.running) player.stop(); reset(); }
+  else if (k === "r") { stopClip(); if (player && player.running) player.stop(); reset(); }
   else if (k === "enter" && player && player.listening && e.target.tagName !== "BUTTON") player.answer();
   else if (k === "j") jump();
   else if (["arrowleft", "arrowright", "arrowup", "arrowdown", "q", "e", "w", "a", "s", "d", "shift"].includes(k)) { held.add(k); e.preventDefault(); }
@@ -807,7 +835,7 @@ function applyKeys(dt) {
   // W A S D walk, Q E turn, Shift slow
   const key = (p, n) => (held.has(p) ? 1 : 0) - (held.has(n) ? 1 : 0), slow = held.has("shift") ? 0.5 : 1;
   const f = key("w", "s") * slow, l = key("a", "d") * slow, t = key("q", "e") * slow, any = f || l || t;
-  if (player && player.running) { keyDrive = false; return; }
+  if (clip || (player && player.running)) { keyDrive = false; return; }
   if (any) { keyDrive = true; steer(f, l, t); drawPad(f, l); }
   else if (keyDrive) { keyDrive = false; steer(pad.f, pad.l, pad.t); drawPad(pad.f, pad.l); }
 }
@@ -912,6 +940,7 @@ function frame(now) {
   tourTick();
   updateVoice();
   advance(dt);
+  if (builder) builder.tick();
   requestAnimationFrame(frame);
 }
 // one drawn frame, dt real seconds after the last
@@ -933,6 +962,8 @@ async function fetchWasm() {
   return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
 }
 
+let animBot = null, animBuilt = null;      // rebuilt when the model is
+function robotFor() { if (animBuilt !== built) { animBuilt = built; animBot = animRobot({ geo, built, collider, walks }); } return animBot; }
 async function main() {
   if (!window.THREE) throw new Error("three.js did not load (the CDN was blocked or offline).");
   if (matchMedia("(min-width: 761px)").matches) $("#settings").open = true;
@@ -948,15 +979,24 @@ async function main() {
   const gaitJson = await (await fetch("policies/v3_gaits.json")).json();
   rebuild();
   gaits = new GaitWalker(gaitJson, geo, built.zHome);
-  uni = new UnifiedWalker(await (await fetch("policies/v3_walk.json")).json());
+  walks.current = await (await fetch("policies/v3_walk.json")).json(); walks.smooth = await (await fetch("policies/v3_walk_smooth.json")).json();
+  uni = new UnifiedWalker(walks.current);
   jumpPlan = await (await fetch("policies/v3_jump.json")).json();
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
   try { await loadScene("scenes/video1.json"); } catch (e) { console.warn("scene failed to load", e); $("#scene-title").textContent = "The scene didn't load."; }
+  builder = makeBuilder({
+    robot: { walks, angles: (p) => robotFor().angles(p), clear: (p) => robotFor().clear(p) },
+    lines: () => Object.fromEntries(Object.entries(player ? player.scene.lines : {}).filter(([, l]) => l.file).map(([k, l]) => [k, { text: l.text, dur: speaker.lines[k] ? speaker.lines[k].dur : 0 }])),
+    play: playClip, stop: stopClip, go: () => { if (clip) clip.held = 0; }, preview: (p) => { preview = p; if (p && driving) endDrive(); }, look,
+    time: () => simTime, input: () => ({ steer: driving ? sent.slice() : [0, 0, 0], pose: { ...pose } }), resize,
+    touch: (a) => { stopClip(); halt(); preview = null; if (uni.p !== walks[a.walk]) setWalkStyle(a.walk); },
+  });
+  $("#build").disabled = false;
   overlay.hidden = true;
   resize();
   // ?film: the page waits to be stepped with stewy.advance(dt), for rendering a video
   if (!new URLSearchParams(location.search).has("film")) requestAnimationFrame(frame);
-  window.stewy = { lcd, setDisplay, get display() { return display; }, advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, get uni() { return uni; }, steer, jump, tourTick, get driving() { return driving; }, get jumping() { return !!jumper; }, get steps() { return lastGoals; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { get builder() { return builder; }, get clip() { return clip; }, setWalkStyle, get sent() { return sent; }, lcd, setDisplay, get display() { return display; }, advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, get uni() { return uni; }, steer, jump, tourTick, get driving() { return driving; }, get jumping() { return !!jumper; }, get steps() { return lastGoals; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });
