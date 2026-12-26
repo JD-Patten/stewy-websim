@@ -186,7 +186,7 @@ export class Face {
     this.blink = 1; this.blinkT = -1; this.nextBlink = 2 + Math.random() * 3;
     this.mode = "eyes";            // eyes | liquid | pour (reabsorbing)
     this.keepLiquid = false;       // the Liquid eyes toggle
-    this.moodName = "neutral"; this.mood = { ...MOODS.neutral }; this.gaze = null; this.voice = 0; this.voiceY = 0;
+    this.moodName = "neutral"; this.mood = { ...MOODS.neutral }; this.gaze = null; this.voice = 0; this.blinkTime = this.blinkTime || 0.16; this.canMelt = this.canMelt !== false; this.voiceY = 0;
     this.splashing = false;        // a shake melted the eyes
     this.pull = 0;
     this.time = 0;
@@ -201,6 +201,7 @@ export class Face {
     });
   }
   melt() {
+    if (!this.canMelt) return;
     if (this.mode === "liquid") return;
     if (this.mode === "eyes") this.liquid.spawn(this.eyePositions(), { x: (this.ov[0].x + this.ov[1].x) / 2, y: (this.ov[0].y + this.ov[1].y) / 2 });
     this.mode = "liquid"; this.pull = 0;
@@ -259,7 +260,7 @@ export class Face {
     if (this.nextBlink <= 0 && this.blinkT < 0) { this.blinkT = 0; this.nextBlink = Math.random() < 0.18 ? 0.32 : 2.5 + Math.random() * 4; }
     if (this.blinkT >= 0) {
       this.blinkT += dt;
-      const t = this.blinkT / 0.16;
+      const t = this.blinkT / this.blinkTime;
       this.blink = t < 0.5 ? 1 - 1.85 * t : t < 1 ? 0.075 + 1.85 * (t - 0.5) : 1;
       if (t >= 1) { this.blink = 1; this.blinkT = -1; }
     }

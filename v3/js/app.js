@@ -3,6 +3,7 @@ import loadMujoco from "../vendor/mujoco.js";
 import { SKELETON, makeGeometry, buildModel, solveIK } from "./robot.js";
 import { Servo, STS3215 } from "./servo.js";
 import { FaceScreen } from "./face.js";
+import { LcdScreen } from "./lcd.js";
 import { SelfCollision, PART_LABEL } from "./collision.js";
 import { V2Walker } from "./v2walk.js";
 import { GaitWalker } from "./gait.js";
@@ -185,6 +186,23 @@ scene.add(ghost);
 // the window in the CAD head (base frame, mm): 55 × 24.9 mm, tilted back 9.7°, facing −x
 const SCREEN = { centre: [-41.9, 0, 135.4], up: [0.168, 0, 0.9858], right: [0, -1, 0], w: 54.6, h: 24.4, proud: 0.25 };
 const screen = new FaceScreen(SCREEN.w, SCREEN.h);
+// the second display: a 16×2 character LCD behind the same window. Both draw the same face
+const lcd = new LcdScreen(SCREEN.w, SCREEN.h);
+let display = "lcd";
+function setDisplay(name) {
+  display = name;
+  const f = screen.face, isLcd = name === "lcd";
+  f.canMelt = !isLcd; f.blinkTime = isLcd ? 0.42 : 0.16;       // a fast blink never shows on slow dots
+  if (isLcd) { f.setLiquid(false); f.reset(); $("#liquid").checked = false; }
+  $("#liquid").disabled = isLcd;
+  screen.mesh.material.map = isLcd ? lcd.texture : screen.texture;
+  document.querySelectorAll("#display button").forEach((b) => { const on = b.dataset.d === name; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  $("#lcd-info").hidden = !isLcd; $("#dots-info").hidden = isLcd;
+  if (isLcd) lcd.draw(); else screen.draw();
+}
+document.querySelectorAll("#display button").forEach((b) => b.addEventListener("click", () => setDisplay(b.dataset.d)));
+document.querySelectorAll("#moods button").forEach((b) => b.addEventListener("click", () => screen.face.setMood(b.dataset.m)));
+setDisplay(display);
 const GU0 = -9.81 * SCREEN.up[2];   // gravity's "up" component on the screen at home
 const faceMotion = { sum: new Float64Array(6), n: 0, acc: null };
 $("#liquid").addEventListener("change", (e) => screen.face.setLiquid(e.target.checked));
@@ -208,7 +226,7 @@ function updateFace(dt) {
   const e = cr(al, rO), c = cr(w, cr(w, rO));
   const aO = [aOrigin[0] + e[0] + c[0], aOrigin[1] + e[1] + c[1], aOrigin[2] + e[2] + c[2]];
   screen.face.update(dt, { g: toLocal([0, 0, -9.81]), aO, w, al, right: SCREEN.right, up: SCREEN.up }, GU0);
-  screen.draw();
+  if (display === "lcd") { lcd.update(dt, screen.face); lcd.draw(); } else screen.draw();
 }
 
 // ---------- physics ----------
@@ -403,7 +421,7 @@ function reset() {
   yaws = [];
   if (gaits) { gaits.reset(); gaiting = false; updateWalkButton(); }
   faceMotion.sum.fill(0); faceMotion.n = 0; faceMotion.acc = null;
-  screen.face.reset();
+  screen.face.reset(); lcd.reset();
   screen.face.setLiquid($("#liquid").checked);
   mujoco.mj_resetData(model, data);
   mujoco.mj_forward(model, data);
@@ -730,6 +748,7 @@ function draw() {
 }
 let uiClock = 0;
 function updateUi() {
+  if (display === "lcd") $("#lcd-stat").textContent = `${lcd.sent.length} updates a second · last one ${lcd.bytes} bytes, ${(lcd.bytes * 0.36).toFixed(0)} ms`;
   let amps = 0;
   for (let i = 0; i < 6; i++) {
     const s = servos[i], r = rows[i];
@@ -826,6 +845,6 @@ async function main() {
   resize();
   // ?film: the page waits to be stepped with stewy.advance(dt), for rendering a video
   if (!new URLSearchParams(location.search).has("film")) requestAnimationFrame(frame);
-  window.stewy = { advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  window.stewy = { lcd, setDisplay, get display() { return display; }, advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get gaits() { return gaits; }, setGait, turnGap, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

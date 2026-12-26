@@ -36,6 +36,8 @@
   .walkrow button { flex: none; min-width: 120px; }
   select { font: 13px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; flex: 1; min-width: 0; }
   .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .moods { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  #display button { flex: 1; min-width: 0; }
   .scenerow { margin: 8px 0; }
   #steps { margin: 8px 0 10px; padding-left: 22px; font-size: 13px; color: var(--ink-soft); }
   #steps li { padding: 3px 6px; border-radius: 6px; }
@@ -124,6 +126,10 @@
   <div class="note">V3's gaits copy when V2's arm tips push on the ground, then improve on it by search in this physics model. They use a clock and no sensors, and haven't been tried on a real robot. Head poses and moves add to the walk but slow it down a lot, because the head's motion is what moves the legs.</div>
 
   <h2>Face</h2>
+  <div class="walkrow" id="display" role="group" aria-label="Display"><button data-d="lcd">16×2 LCD</button><button data-d="dots">Dot matrix</button></div>
+  <div class="moods" id="moods"><button class="small" data-m="neutral">Neutral</button><button class="small" data-m="happy">Happy</button><button class="small" data-m="wide">Wide</button><button class="small" data-m="curious">Curious</button><button class="small" data-m="squint">Squint</button></div>
+  <div class="note" id="lcd-info">The 1602 LCD you have. It holds only 8 custom shapes, so both eyes share them and always match. Its dots take about a fifth of a second to change, so moves are slower and blur. <span id="lcd-stat"></span></div>
+  <div class="note" id="dots-info">The original 56 × 25 dot screen, with liquid eyes.</div>
   <label class="check"><input type="checkbox" id="liquid"> Liquid eyes: the eyes melt and slosh around the screen</label>
   <div class="note">Shake and Fast shake melt the eyes either way; they pour back in when the move ends.</div>
 
