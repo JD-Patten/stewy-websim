@@ -5,6 +5,9 @@ import { Servo, STS3215 } from "./servo.js";
 import { FaceScreen } from "./face.js";
 import { SelfCollision, PART_LABEL } from "./collision.js";
 import { V2Walker } from "./v2walk.js";
+import { Speaker, Mic } from "./audio.js";
+import { ScenePlayer } from "./scene.js";
+import { buildSet } from "./set.js";
 
 const $ = (s) => document.querySelector(s);
 const D2R = Math.PI / 180;
@@ -429,7 +432,8 @@ function explain(r) {
 function busTick() {
   const off = moveOffset();
   const want = {};
-  for (const k in pose) want[k] = pose[k] + (off[k] || 0);
+  const act = player && player.running ? player.offset : null;     // a scene holds the head too
+  for (const k in pose) want[k] = pose[k] + (off[k] || 0) + (act ? act[k] : 0);
   // walking: the head pose (sliders + moves) is an offset on the walker's pose
   if (walking) { walkOffset = want; return; }
   // walk the straight path from the last safe pose in steps of at most 1.5 mm / 1.5°, so a big
@@ -498,6 +502,7 @@ function physicsStep() {
   for (let k = 0; k < 6; k++) faceMotion.sum[k] += data.qacc[headDof + k];
   faceMotion.n++;
   simTime += dt;
+  if (player) player.tick(dt);
   if (walking) {
     walkClock -= dt;
     if (walkClock <= 0) { walkTick(); walkClock += walker.dt; }
@@ -515,7 +520,7 @@ function walkTick() {
   goals.forEach((g, i) => servos[i].command(g - built.homeAngles[i] * D2R));
   lastGoals = goals;
 }
-function setWalking(on) {
+function setWalking(on, dir = null) {
   if (!walker) return;
   walking = on;
   $("#walk").classList.toggle("on", on);
@@ -523,7 +528,7 @@ function setWalking(on) {
   if (on) {
     stopMove();
     walker.reset();
-    const d = $("#walk-dir").value.split(",");
+    const d = dir || $("#walk-dir").value.split(",");
     walker.k = +d[0]; walker.mirror = d[1] === "1";
     walkClock = 0;
     walkOffset = null;
@@ -533,13 +538,115 @@ function setWalking(on) {
 $("#walk").addEventListener("click", () => setWalking(!walking));
 $("#walk-dir").addEventListener("change", () => { if (walking) { setWalking(false); setWalking(true); } });
 
+// ---------- driving to a place ----------
+// Turns "go that way" into something the current walker can do. A walker trained for V3 only
+// needs this one function changed. V2's walker knows six directions and can't turn, so this
+// picks the nearest and rethinks it at the start of each gait cycle.
+// [k, mirror, degrees left of the head], as measured on V3
+const HEADINGS = [[2, "1", 35], [2, "0", -40], [0, "1", -60], [0, "0", 70], [1, "1", 140], [1, "0", 160]];
+let heading = null;
+function drive(worldAngle) {
+  if (!walker) return;
+  if (worldAngle === null) { if (walking) setWalking(false); heading = null; return; }
+  if (walking && walker.phase > walker.dt / 2) return;
+  const front = basePlace().yaw + Math.PI;
+  const err = (h) => Math.abs(Math.atan2(Math.sin(front + h[2] * D2R - worldAngle), Math.cos(front + h[2] * D2R - worldAngle)));
+  const best = HEADINGS.reduce((a, h) => (err(h) < err(a) ? h : a));
+  if (heading && walking && err(heading) < err(best) + 15 * D2R) return;
+  heading = best;
+  if (walking) { walker.k = best[0]; walker.mirror = best[1] === "1"; } else setWalking(true, best);
+}
+function basePlace() {
+  const b = 3 * baseId, q = 4 * baseId, [w, x, y, z] = data.xquat.slice(q, q + 4);
+  return { x: data.xpos[b] * 1000, y: data.xpos[b + 1] * 1000, yaw: Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) };
+}
+// move the standing robot (after a reset)
+function placeRobot(x, y) {
+  for (const n of ["base_free", "head_free"]) {
+    const a = model.jnt_qposadr[mujoco.mj_name2id(model, JOINT, n)];
+    if (a >= 0) { data.qpos[a] += x / 1000; data.qpos[a + 1] += y / 1000; }
+  }
+  mujoco.mj_forward(model, data);
+  lastBase = null;
+}
+
+// ---------- voice: speaker and mic ----------
+const speaker = new Speaker(), mic = new Mic();
+$("#vol").addEventListener("input", (e) => { speaker.setVolume(+e.target.value / 100); $("#vol-o").textContent = `${e.target.value}%`; });
+$("#small-speaker").addEventListener("change", (e) => { speaker.small = e.target.checked; });
+$("#mic").addEventListener("click", async () => {
+  if (mic.on) mic.stop();
+  else {
+    try { await mic.start(); $("#mic-note").textContent = MIC_NOTE; }
+    catch (e) { $("#mic-note").textContent = "The microphone is blocked. Allow it in your browser's site settings, then try again. Scenes still run without it."; }
+  }
+  $("#mic").classList.toggle("on", mic.on);
+  $("#mic").textContent = mic.on ? "Turn mic off" : "Turn mic on";
+});
+const MIC_NOTE = $("#mic-note").textContent;
+let micTime = performance.now();
+function updateVoice() {
+  const now = performance.now(), dt = Math.min(0.1, (now - micTime) / 1000);
+  micTime = now;
+  const lvl = mic.read(), said = speaker.level(simTime);
+  if (player && player.listening && mic.on && mic.detector.update(lvl, dt)) player.answer();
+  $("#spk-level").style.width = `${said * 100}%`;
+  $("#mic-level").style.width = `${Math.min(100, lvl * 700)}%`;
+  $("#mic-state").textContent = !mic.on ? "off" : !(player && player.listening) ? "on" : mic.detector.talking ? "hearing you" : "listening";
+}
+
+// ---------- scenes ----------
+let player = null, set = null, keepFollow = true;
+const VIEWS = { desk: [[-430, -560, 250], [0, -170, 75]], jd: [[-600, 30, 400], [20, -130, 70]] };
+function setView(name) { const [p, t] = VIEWS[name]; camera.position.set(...p); controls.target.set(...t); }
+async function loadScene(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  const sc = await r.json();
+  await speaker.load(Object.fromEntries(Object.entries(sc.lines).map(([k, l]) => [k, l.file])));
+  player = new ScenePlayer(sc, { base: basePlace, headHeight: 160, drive, speaker, mic, face: screen.face, now: () => simTime, rate: () => settings.slow });
+  set = buildSet(sc); set.visible = false; scene.add(set);
+  $("#scene-title").textContent = sc.title;
+  $("#steps").innerHTML = "";
+  sc.steps.forEach((s) => {
+    const li = document.createElement("li"), said = s.say ? sc.lines[s.say].text : "";
+    li.textContent = s.name;
+    if (said) { const q = document.createElement("q"); q.textContent = said; li.appendChild(q); }
+    $("#steps").appendChild(li);
+  });
+  player.onChange = () => {
+    [...$("#steps").children].forEach((li, i) => { li.classList.toggle("on", i === player.index); });
+    $("#play").textContent = player.running ? "Stop" : "Play scene"; $("#play").classList.toggle("on", player.running);
+    $("#answer").disabled = !player.listening;
+    if (!player.running) $("#follow").checked = keepFollow;
+  };
+  $("#play").disabled = false;
+}
+function playScene() {
+  if (player.running) { player.stop(); return; }
+  speaker.wake(); stopMove(); centre(); setWalking(false);
+  $("#pin").checked && ($("#pin").checked = false, rebuild());
+  reset(); placeRobot(...player.scene.start);
+  keepFollow = $("#follow").checked; $("#follow").checked = false;
+  $("#ghost").checked = false; $("#set").checked = true; showSet();
+  setView("desk");
+  player.start();
+}
+function showSet() { const on = $("#set").checked; if (set) set.visible = on; grid.visible = !on; }
+$("#set").addEventListener("change", showSet);
+$("#play").addEventListener("click", playScene);
+$("#answer").addEventListener("click", () => player.answer());
+$("#view-desk").addEventListener("click", () => setView("desk"));
+$("#view-jd").addEventListener("click", () => setView("jd"));
+
 // ---------- keys ----------
 const held = new Set();
 addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   const k = e.key.toLowerCase();
   if (k === "c") centre();
-  else if (k === "r") reset();
+  else if (k === "r") { if (player && player.running) player.stop(); reset(); }
+  else if (k === "enter" && player && player.listening && e.target.tagName !== "BUTTON") player.answer();
   else if (["arrowleft", "arrowright", "arrowup", "arrowdown", "q", "e", "w", "s"].includes(k)) { held.add(k); e.preventDefault(); }
 });
 addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
@@ -625,6 +732,12 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   applyKeys(dt);
+  updateVoice();
+  advance(dt);
+  requestAnimationFrame(frame);
+}
+// one drawn frame, dt real seconds after the last
+function advance(dt) {
   const steps = Math.round((dt * settings.slow) / model.opt.timestep);
   for (let k = 0; k < steps; k++) physicsStep();
   if (steps > 0) updateFace(steps * model.opt.timestep);
@@ -634,7 +747,6 @@ function frame(now) {
   followBase();
   controls.update();
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 
 async function fetchWasm() {
@@ -657,9 +769,11 @@ async function main() {
   rebuild();
   say("Loading the model…");
   try { await loadCad(); attachCad(); } catch (e) { console.warn("CAD model failed to load; showing simple shapes", e); }
+  try { await loadScene("scenes/video1.json"); } catch (e) { console.warn("scene failed to load", e); $("#scene-title").textContent = "The scene didn't load."; }
   overlay.hidden = true;
   resize();
-  requestAnimationFrame(frame);
-  window.stewy = { setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
+  // ?film: the page waits to be stepped with stewy.advance(dt), for rendering a video
+  if (!new URLSearchParams(location.search).has("film")) requestAnimationFrame(frame);
+  window.stewy = { advance, playScene, setView, basePlace, resize, speaker, mic, get player() { return player; }, get simTime() { return simTime; }, get heading() { return heading; }, renderer, setWalking, get walker() { return walker; }, camera, controls, face: screen.face, get collider() { return collider; }, get model() { return model; }, get data() { return data; }, mujoco, servos, pose, setPose, startMove, get built() { return built; } };
 }
 main().catch((e) => { console.error(e); overlay.classList.add("error"); say("Couldn't start: " + e.message); });

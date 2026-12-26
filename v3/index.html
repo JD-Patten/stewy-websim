@@ -36,6 +36,16 @@
   .walkrow button { flex: none; min-width: 120px; }
   select { font: 13px var(--body); color: var(--ink); background: #fff; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; flex: 1; min-width: 0; }
   .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .scenerow { margin: 8px 0; }
+  #steps { margin: 8px 0 10px; padding-left: 22px; font-size: 13px; color: var(--ink-soft); }
+  #steps li { padding: 3px 6px; border-radius: 6px; }
+  #steps li.on { background: var(--lime); color: var(--ink); font-weight: 500; }
+  #steps q { display: block; font-size: 12px; font-weight: 400; }
+  button:disabled { opacity: .45; cursor: default; }
+  .meter { display: grid; grid-template-columns: 52px 1fr 76px; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-soft); margin: 6px 0; }
+  .meter div { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--dark-blue); }
+  .meter span:last-child { text-align: right; }
   #ik { font-size: 12px; padding: 6px 8px; border-radius: 6px; margin-top: 8px; background: color-mix(in srgb, var(--good) 12%, white); color: var(--good); }
   #ik.bad { background: color-mix(in srgb, var(--warn) 12%, white); color: var(--warn); }
   table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
@@ -66,6 +76,21 @@
 <aside id="panel">
   <h1>Stewy V3</h1>
   <div class="sub">Six STS3215 servos (7.4 V) moving the head. MuJoCo physics in the browser.</div>
+
+  <h2>Scene</h2>
+  <div class="note" id="scene-title" style="margin-top:0">Loading…</div>
+  <div class="walkrow scenerow"><button id="play" disabled>Play scene</button><button id="answer" disabled>Answer for me</button></div>
+  <ol id="steps"></ol>
+  <div class="walkrow"><button class="small" id="view-desk">Desk view</button><button class="small" id="view-jd">Your view</button></div>
+  <label class="check"><input type="checkbox" id="set"> Show the desk, monitor and keyboard</label>
+
+  <h2>Voice</h2>
+  <div class="meter"><span>Speaker</span><div><i id="spk-level"></i></div><span></span></div>
+  <div class="row"><label>Volume</label><input type="range" id="vol" min="0" max="100" step="5" value="100"><output id="vol-o">100%</output></div>
+  <label class="check"><input type="checkbox" id="small-speaker" checked> Sound like a small speaker</label>
+  <div class="meter"><span>Mic</span><div><i id="mic-level"></i></div><span id="mic-state">off</span></div>
+  <button id="mic">Turn mic on</button>
+  <div class="note" id="mic-note">Uses your computer's mic to hear when you start and stop talking. It doesn't understand words, and nothing is recorded or sent. With it off, scenes pause as if you had answered.</div>
 
   <h2>Head pose <button class="small" id="center">Centre</button></h2>
   <div id="pose"></div>

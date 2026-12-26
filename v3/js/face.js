@@ -31,6 +31,15 @@ export const MM_PER_DOT = 54.6 / GRID_W;
 const ROT_SCALE = 1.4 * 1000 / MM_PER_DOT;      // dots/s² per m/s² of the turning terms (a bit over life size)
 const EYE_ROT = 4.0;                             // how much the eyes feel the turning terms (they sit close to the axis, so boosted)
 
+// expressions: eye width and height, how much of a ^ ^ smile, and each eye's size
+const MOODS = {
+  neutral: { w: 1, h: 1, smile: 0, left: 1, right: 1 },
+  happy:   { w: 1.12, h: 1.02, smile: 1, left: 1, right: 1 },
+  wide:    { w: 1.1, h: 1.32, smile: 0, left: 1, right: 1 },
+  curious: { w: 1, h: 1, smile: 0, left: 0.8, right: 1.22 },
+  squint:  { w: 1.1, h: 0.42, smile: 0, left: 1, right: 1 },
+};
+
 export class LiquidEyes {
   constructor() {
     this.eyes = [this.eyeCentre(0), this.eyeCentre(1)];
@@ -177,14 +186,18 @@ export class Face {
     this.blink = 1; this.blinkT = -1; this.nextBlink = 2 + Math.random() * 3;
     this.mode = "eyes";            // eyes | liquid | pour (reabsorbing)
     this.keepLiquid = false;       // the Liquid eyes toggle
+    this.moodName = "neutral"; this.mood = { ...MOODS.neutral }; this.gaze = null; this.voice = 0; this.voiceY = 0;
     this.splashing = false;        // a shake melted the eyes
     this.pull = 0;
     this.time = 0;
   }
+  // expression, where to look (dots, null = idle glances), and voice (0..1 loudness, set each frame)
+  setMood(name) { this.moodName = MOODS[name] ? name : "neutral"; }
+  setGaze(g) { this.gaze = g; }
   eyePositions() {
     return [0, 1].map((e) => {
       const c = this.liquid.eyeCentre(e);
-      return { x: c.x + this.o[e].x + this.look.x, y: c.y + this.o[e].y + this.look.y };
+      return { x: c.x + this.o[e].x + this.look.x, y: c.y + this.o[e].y + this.look.y - this.voiceY };
     });
   }
   melt() {
@@ -236,8 +249,11 @@ export class Face {
       this.lookT = Math.random() < 0.35 ? { x: 0, y: 0 } : { x: (Math.random() - 0.5) * 4, y: (Math.random() - 0.5) * 1.6 };
       this.nextLook = 1.2 + Math.random() * 3;
     }
-    const lk = 1 - Math.exp(-dt * 18);
-    this.look.x += (this.lookT.x - this.look.x) * lk; this.look.y += (this.lookT.y - this.look.y) * lk;
+    const lk = 1 - Math.exp(-dt * 18), to = this.gaze ? { x: this.gaze.x + this.lookT.x * 0.2, y: this.gaze.y + this.lookT.y * 0.2 } : this.lookT;
+    this.look.x += (to.x - this.look.x) * lk; this.look.y += (to.y - this.look.y) * lk;
+    const mk = 1 - Math.exp(-dt * 13), M = MOODS[this.moodName];
+    for (const k in this.mood) this.mood[k] += (M[k] - this.mood[k]) * mk;
+    this.voiceY += (1.6 * this.voice - this.voiceY) * (1 - Math.exp(-dt * 30));
     // blinks: 160 ms, now and then a double
     this.nextBlink -= dt;
     if (this.nextBlink <= 0 && this.blinkT < 0) { this.blinkT = 0; this.nextBlink = Math.random() < 0.18 ? 0.32 : 2.5 + Math.random() * 4; }
@@ -266,14 +282,20 @@ export class Face {
     const F = this.field; F.fill(0);
     if (this.mode === "eyes") {
       const eyes = this.eyePositions();
-      for (const c of eyes) {
-        const rx = EYE_R, ry = Math.max(0.35, EYE_R * this.blink);
+      const m = this.mood, vo = this.voice;
+      for (let e = 0; e < 2; e++) {
+        const c = eyes[e], size = e ? m.right : m.left;
+        const rx = EYE_R * m.w * size * (1 - 0.05 * vo), ry = Math.max(0.35, EYE_R * m.h * size * (1 + 0.16 * vo) * this.blink);
         const x0 = Math.max(0, Math.floor(c.x - rx - 1)), x1 = Math.min(GRID_W - 1, Math.ceil(c.x + rx + 1));
         const y0 = Math.max(0, Math.floor(c.y - ry - 1)), y1 = Math.min(GRID_H - 1, Math.ceil(c.y + ry + 1));
         for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
           const dx = (i + 0.5 - c.x) / rx, dy = (j + 0.5 - c.y) / ry;
           const sd = (Math.hypot(dx, dy) - 1) * Math.min(rx, ry);   // ≈ distance outside the edge, dots
-          const v = Math.max(0, Math.min(1, 0.6 - sd));
+          let v = Math.max(0, Math.min(1, 0.6 - sd));
+          if (m.smile > 0.02) {                                       // a disc bites the eye from below: ^ ^
+            const cut = (Math.hypot(dx * 0.86, dy - (2.1 - 1.45 * m.smile)) - 1) * Math.min(rx, ry);
+            v = Math.min(v, Math.max(0, Math.min(1, 0.5 + cut)));
+          }
           F[j * GRID_W + i] = Math.max(F[j * GRID_W + i], v);
         }
       }
